@@ -98,17 +98,28 @@ pub struct Host {
     stop: Arc<AtomicBool>,
     /// Séance en cours : chacune a son propre arrêt.
     session: Arc<Mutex<Stop>>,
+    door: Arc<Mutex<Door>>,
     _card: decouverte::Running,
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.session.lock().now();
+        self.end_session();
+        // Le temps de dire au revoir : sinon, l'autre PC croirait à une coupure et attendrait notre retour.
+        let until = Instant::now() + Duration::from_secs(2);
+        while !matches!(*self.door.lock(), Door::Free) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
 impl Host {
+    /// Termine la séance sans rien changer d'autre : l'ordinateur principal pourra revenir tout seul.
+    pub fn end_session(&self) {
+        self.session.lock().now();
+    }
+
     pub fn start(shared: Arc<Shared>) -> Result<Host> {
         let me = shared.config.lock().me();
         let screen = shared.machine.screen();
@@ -120,6 +131,7 @@ impl Host {
         let (stop, session) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Stop::default())));
         let (end, current) = (stop.clone(), session.clone());
         let door = Arc::new(Mutex::new(Door::Free));
+        let kept = door.clone();
         std::thread::spawn(move || {
             while !end.load(Ordering::Relaxed) {
                 let Ok((tcp, from)) = l.accept() else {
@@ -157,7 +169,7 @@ impl Host {
                 }
             }
         });
-        Ok(Host { stop, session, _card: card })
+        Ok(Host { stop, session, door: kept, _card: card })
     }
 }
 

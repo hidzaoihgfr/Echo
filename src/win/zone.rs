@@ -148,6 +148,10 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             let _ = super::display::detach();
             LRESULT(0)
         }
+        WM_POWERBROADCAST if wp.0 as u32 == PBT_APMSUSPEND => {
+            c.engine.asleep();
+            LRESULT(1)
+        }
         m if m == c.again => {
             icon(hwnd, NIM_ADD, &format!("Écho : {}", status(&c.engine)), None);
             LRESULT(0)

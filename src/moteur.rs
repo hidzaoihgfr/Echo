@@ -124,6 +124,14 @@ impl Engine {
         }
     }
 
+    /// Ce PC s'endort : la séance se termine proprement, et reviendra au réveil.
+    pub fn asleep(&self) {
+        let s = self.state.lock();
+        if let Some(h) = &s.host {
+            h.end_session();
+        }
+    }
+
     fn tick(&self) {
         let mut s = self.state.lock();
         if s.call.as_ref().map(|(c, _)| c.done()).unwrap_or(false) {
@@ -343,6 +351,24 @@ mod tests {
         screen.engine.enter(Some(Role::Screen));
         until("connexion automatique au retour", || main.live() && screen.live());
         assert!(main.engine.shared.note.lock().is_none());
+
+        // Le portable s'endort : fin immédiate, sans attendre une coupure. Il revient dès son réveil.
+        screen.engine.asleep();
+        until("fin immédiate", || main.phase() == Phase::Idle && screen.phase() == Phase::Idle);
+        assert!(screen.engine.shared.open.load(Ordering::Relaxed));
+        screen.engine.enter(None);
+        until("endormi", || main.engine.found().is_empty());
+        screen.engine.enter(Some(Role::Screen));
+        until("réveillé", || main.live() && screen.live());
+
+        // Écho quitté sur le portable pendant une séance : le PC fixe le sait tout de suite.
+        let t = Instant::now();
+        screen.engine.enter(None);
+        until("au revoir", || main.phase() == Phase::Idle);
+        assert!(t.elapsed() < Duration::from_millis(1500), "{:?}", t.elapsed());
+        until("parti", || main.engine.found().is_empty());
+        screen.engine.enter(Some(Role::Screen));
+        until("de retour", || main.live() && screen.live());
 
         // Réglage « à la main » : plus rien d'automatique.
         main.engine.shared.config.lock().manual = true;
