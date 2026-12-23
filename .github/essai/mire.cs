@@ -1,0 +1,26 @@
+// Mire : des couleurs connues et un carré qui bouge, en plein sur l'écran virtuel dès qu'il apparaît.
+using System; using System.Drawing; using System.Linq; using System.Windows.Forms;
+class Mire : Form {
+  static readonly Color[] Bandes = { Color.FromArgb(255, 0, 0), Color.FromArgb(0, 255, 0), Color.FromArgb(0, 0, 255), Color.White, Color.Black, Color.FromArgb(128, 128, 128), Color.FromArgb(165, 176, 255), Color.FromArgb(255, 160, 40) };
+  int n;
+  Mire(Rectangle r) {
+    FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Bounds = r; DoubleBuffered = true; ShowInTaskbar = false; TopMost = true;
+    var t = new Timer { Interval = 15 }; t.Tick += (s, e) => { n++; Invalidate(new Rectangle(0, Height * 3 / 4, Width, Height / 4)); }; t.Start();
+  }
+  protected override void OnPaint(PaintEventArgs e) {
+    for (int i = 0; i < 8; i++) using (var b = new SolidBrush(Bandes[i])) e.Graphics.FillRectangle(b, Width * i / 8, 0, Width / 8 + 1, Height * 3 / 4);
+    e.Graphics.FillRectangle(Brushes.DarkSlateGray, 0, Height * 3 / 4, Width, Height / 4);
+    e.Graphics.FillRectangle(Brushes.Gold, (n * 12) % Width, Height * 3 / 4 + 40, 160, 160);
+    using (var f = new Font("Segoe UI", 40)) e.Graphics.DrawString("Écho " + n, f, Brushes.White, 60, Height * 3 / 4 + 60);
+  }
+  [STAThread] static void Main(string[] a) {
+    var fin = DateTime.Now.AddSeconds(double.Parse(a[0]));
+    Screen s = null;
+    while (DateTime.Now < fin && (s = Screen.AllScreens.FirstOrDefault(x => !x.Primary)) == null) System.Threading.Thread.Sleep(100);
+    if (s == null) { Console.WriteLine("ÉCHEC | aucun deuxième écran"); return; }
+    Console.WriteLine("mire sur " + s.DeviceName + " " + s.Bounds);
+    var f = new Mire(s.Bounds);
+    var t = new Timer { Interval = 300 }; t.Tick += (x, e) => { if (DateTime.Now > fin || Screen.AllScreens.Length < 2) Application.Exit(); }; t.Start();
+    Application.Run(f);
+  }
+}

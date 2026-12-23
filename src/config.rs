@@ -1,0 +1,164 @@
+//! Réglages gardés sur ce PC. Les secrets de liaison y sont protégés par Windows : seul ce compte peut les relire.
+use crate::canal::{random, Peer, Secret};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// Ordinateur principal : il gagne un écran.
+    Main,
+    /// Deuxième écran.
+    Screen,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+struct Known {
+    id: String,
+    name: String,
+    secret: String,
+    /// Dernière adresse connue.
+    #[serde(default)]
+    ip: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Config {
+    pub id: String,
+    pub role: Option<Role>,
+    known: Vec<Known>,
+    /// Place de l'écran virtuel à côté des autres, si l'utilisateur l'a déplacé.
+    pub place: Option<(i32, i32)>,
+    #[serde(skip)]
+    path: PathBuf,
+}
+
+/// Nom de ce PC sur le réseau.
+pub fn pc_name() -> String {
+    ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|k| std::env::var(k).ok()).filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "Ce PC".into())
+}
+
+pub fn folder() -> PathBuf {
+    // Essais : deux Écho sur la même machine, chacun ses réglages.
+    #[cfg(any(test, feature = "essai"))]
+    if let Some(d) = std::env::var_os("ECHO_REGLAGES") {
+        return d.into();
+    }
+    let base = std::env::var_os("APPDATA").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).unwrap_or_default();
+    base.join("Echo")
+}
+
+impl Config {
+    pub fn load() -> Config {
+        Self::from(folder().join("reglages.json"))
+    }
+
+    fn from(path: PathBuf) -> Config {
+        let mut c: Config = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        c.path = path;
+        if c.id.len() != 32 {
+            c.id = hex::encode(random::<16>());
+            c.save();
+        }
+        c
+    }
+
+    pub fn save(&self) {
+        if let Some(d) = self.path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        // Écrit à côté puis remplace : une coupure de courant ne laisse pas un fichier à moitié écrit.
+        let tmp = self.path.with_extension("tmp");
+        if serde_json::to_vec_pretty(self).ok().and_then(|b| std::fs::write(&tmp, b).ok()).is_some() {
+            let _ = std::fs::rename(&tmp, &self.path);
+        }
+    }
+
+    pub fn me(&self) -> Peer {
+        Peer { id: self.id.clone(), name: pc_name() }
+    }
+
+    pub fn secret(&self, id: &str) -> Option<Secret> {
+        let k = self.known.iter().find(|k| k.id == id)?;
+        protect::open(&hex::decode(&k.secret).ok()?)?.try_into().ok()
+    }
+
+    pub fn is_known(&self, id: &str) -> bool {
+        self.known.iter().any(|k| k.id == id)
+    }
+
+    pub fn remember(&mut self, peer: &Peer, secret: &Secret) {
+        self.known.retain(|k| k.id != peer.id);
+        if let Some(s) = protect::seal(secret) {
+            self.known.push(Known { id: peer.id.clone(), name: peer.name.clone(), secret: hex::encode(s), ip: None });
+        }
+        self.save();
+    }
+
+    pub fn forget(&mut self, id: &str) {
+        self.known.retain(|k| k.id != id);
+        self.save();
+    }
+}
+
+#[cfg(windows)]
+mod protect {
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Cryptography::{CryptProtectData, CryptUnprotectData, CRYPTPROTECT_UI_FORBIDDEN, CRYPT_INTEGER_BLOB};
+
+    fn blob(b: &[u8]) -> CRYPT_INTEGER_BLOB {
+        CRYPT_INTEGER_BLOB { cbData: b.len() as u32, pbData: b.as_ptr() as *mut u8 }
+    }
+    unsafe fn take(out: CRYPT_INTEGER_BLOB) -> Vec<u8> {
+        let v = std::slice::from_raw_parts(out.pbData, out.cbData as usize).to_vec();
+        let _ = LocalFree(Some(HLOCAL(out.pbData as *mut _)));
+        v
+    }
+    pub fn seal(b: &[u8]) -> Option<Vec<u8>> {
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        unsafe {
+            CryptProtectData(&blob(b), None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).ok()?;
+            Some(take(out))
+        }
+    }
+    pub fn open(b: &[u8]) -> Option<Vec<u8>> {
+        let mut out = CRYPT_INTEGER_BLOB::default();
+        unsafe {
+            CryptUnprotectData(&blob(b), None, None, None, None, CRYPTPROTECT_UI_FORBIDDEN, &mut out).ok()?;
+            Some(take(out))
+        }
+    }
+}
+
+/// Machine de développement : aucune protection, aucun vrai secret.
+#[cfg(not(windows))]
+mod protect {
+    pub fn seal(b: &[u8]) -> Option<Vec<u8>> {
+        Some(b.to_vec())
+    }
+    pub fn open(b: &[u8]) -> Option<Vec<u8>> {
+        Some(b.to_vec())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remembers_a_pc() {
+        let dir = std::env::temp_dir().join(format!("echo-{}", hex::encode(random::<8>())));
+        let path = dir.join("r.json");
+        let mut c = Config::from(path.clone());
+        let p = Peer { id: "b".into(), name: "Portable".into() };
+        c.remember(&p, &[7; 32]);
+        c.role = Some(Role::Main);
+        c.save();
+        let mut d = Config::from(path);
+        assert_eq!((d.id.clone(), d.role, d.secret("b"), d.secret("c")), (c.id, Some(Role::Main), Some([7; 32]), None));
+        d.forget("b");
+        assert!(!d.is_known("b"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

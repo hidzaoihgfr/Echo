@@ -1,0 +1,65 @@
+[package]
+name = "echo"
+version = "0.1.0"
+edition = "2021"
+description = "Écho : un PC portable comme deuxième écran, sur le réseau de la maison"
+publish = false
+
+[dependencies]
+anyhow = "1"
+blake2 = "0.10"
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu"] }
+getrandom = "0.3"
+hex = "0.4"
+if-addrs = "0.14"
+parking_lot = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+snow = "0.10"
+socket2 = "0.6"
+spake2 = "0.4"
+
+# Pour voir l'interface sur la machine de développement.
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "x11"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+  "Win32_Devices_DeviceAndDriverInstallation",
+  "Win32_Foundation",
+  "Win32_Graphics_Direct3D",
+  "Win32_Graphics_Direct3D11",
+  "Win32_Graphics_Direct3D_Fxc",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Dxgi",
+  "Win32_Graphics_Dxgi_Common",
+  "Win32_Graphics_Gdi",
+  "Win32_Media_MediaFoundation",
+  "Win32_Security",
+  "Win32_Security_Cryptography",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Ole",
+  "Win32_System_Performance",
+  "Win32_System_Power",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[features]
+# Commandes d'essai automatique (deux Écho sur la même machine). Jamais dans une version donnée à quelqu'un.
+essai = []
+
+[profile.release]
+codegen-units = 1
+lto = true
+
+# Le chiffrement non optimisé fausserait les essais de vitesse.
+[profile.dev.package."*"]
+opt-level = 2

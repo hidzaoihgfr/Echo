@@ -1,0 +1,55 @@
+name: Essai sous Windows
+
+# Compile Écho, puis fait discuter deux Écho sur un vrai Windows, avec le vrai pilote d'écran virtuel.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md"]
+permissions:
+  contents: read
+concurrency:
+  group: essai-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  essai:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Pilote d'écran virtuel
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: pilote\obtenir.ps1
+      - name: Essais du code
+        run: cargo test --locked --features essai
+      - name: Compiler
+        run: cargo build --locked --release --features essai
+      - name: Préparer Windows
+        shell: pwsh
+        run: |
+          # Cette édition de Windows est livrée sans les outils vidéo présents sur un PC ordinaire.
+          Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded
+          # Personne n'est là pour répondre à la question de Windows sur l'éditeur du pilote.
+          $c = (Get-AuthenticodeSignature pilote\MttVDD.cat).SignerCertificate
+          $s = New-Object System.Security.Cryptography.X509Certificates.X509Store("TrustedPublisher", "LocalMachine"); $s.Open("ReadWrite"); $s.Add($c); $s.Close()
+          Get-Content pilote\vdd_settings.xml | Select-Object -Skip 70
+          $p = Start-Process target\release\echo.exe "--installer-pilote" -Wait -PassThru -NoNewWindow
+          "installation : code $($p.ExitCode)"
+          Get-Content "$env:ProgramFiles\Echo\installation.txt" -ErrorAction SilentlyContinue
+          Get-PnpDevice -Class Display | Format-Table Status, FriendlyName, InstanceId -AutoSize | Out-String -Width 160
+          exit $p.ExitCode
+      - name: Deux Écho
+        shell: pwsh
+        run: .github\essai\essai.ps1
+      - name: Journaux
+        if: always()
+        shell: pwsh
+        run: Get-ChildItem essai -Recurse -Filter journal.txt | ForEach-Object { "--- $($_.FullName)"; Get-Content $_.FullName -Encoding UTF8 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: images
+          path: essai/*.png

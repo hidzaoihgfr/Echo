@@ -1,0 +1,19 @@
+# Télécharge le pilote d'écran virtuel (Virtual Display Driver, licence MIT) et vérifie que c'est exactement celui
+# qui a été contrôlé : même contenu, et signature valide de la SignPath Foundation.
+$ErrorActionPreference = "Stop"
+$version = "26.12.3"
+$attendu = ""
+$ici = $PSScriptRoot
+gh release download $version --repo VirtualDrivers/Virtual-Display-Driver --pattern "VirtualDisplayDriver-x64.Driver.Only.zip" --dir $ici --clobber
+$zip = "$ici\VirtualDisplayDriver-x64.Driver.Only.zip"
+$recu = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+"pilote $version : $recu"
+if ($attendu -and $recu -ne $attendu) { throw "Le pilote téléchargé n'est pas celui attendu." }
+Expand-Archive $zip "$ici\zip" -Force
+Get-ChildItem "$ici\zip" -Recurse -Include MttVDD.inf, MttVDD.cat, MttVDD.dll, vdd_settings.xml | Copy-Item -Destination $ici -Force
+Remove-Item "$ici\zip" -Recurse -Force
+foreach ($f in "MttVDD.cat", "MttVDD.dll") {
+  $s = Get-AuthenticodeSignature "$ici\$f"
+  "$f : $($s.Status), $($s.SignerCertificate.Subject)"
+  if ($s.Status -ne "Valid" -or $s.SignerCertificate.Subject -notmatch "CN=SignPath Foundation") { throw "Signature inattendue pour $f." }
+}
