@@ -180,7 +180,12 @@ pub struct Window {
     /// Taille utile de l'image : la décompression ajoute parfois quelques lignes vides.
     picture: (u32, u32),
     started: Instant,
+    /// Images données à la suite sans rien obtenir du décompresseur.
+    fruitless: u32,
 }
+
+/// Sans une seule image après autant d'essais, la carte graphique n'y arrivera pas.
+const PATIENCE: u32 = 20;
 
 /// Taille de l'écran principal de ce PC, en pixels réels.
 pub fn screen() -> Screen {
@@ -229,7 +234,7 @@ impl Window {
             SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
             let bell = Arc::new(Event(CreateEventW(None, false, false, None)?.0 as isize));
             crate::journal!("fenêtre ouverte, {} × {}, {} (vidéo par la carte : {video})", area.right - area.left, area.bottom - area.top, gpu.name);
-            Ok(Window { hwnd, signals, bell, gpu, video, painter, swap, panel, decoder: None, shown: None, picture: (0, 0), started: Instant::now() })
+            Ok(Window { hwnd, signals, bell, gpu, video, painter, swap, panel, decoder: None, shown: None, picture: (0, 0), started: Instant::now(), fruitless: 0 })
         }
     }
 
@@ -349,7 +354,11 @@ impl View for Window {
         self.bell.clone()
     }
 
-    fn start(&mut self, s: &Start) -> Result<String> {
+    fn decoder(&self) -> String {
+        if self.decoder.as_ref().map(|d| d.by_card).unwrap_or(false) { "carte graphique" } else { "processeur" }.into()
+    }
+
+    fn start(&mut self, s: &Start) -> Result<()> {
         self.picture = (s.w, s.h);
         self.decoder = None;
         let by_card = self.video.then(|| Decoder::new(Some(&self.gpu), s.w, s.h));
@@ -362,21 +371,35 @@ impl View for Window {
                 Decoder::new(None, s.w, s.h)?
             }
         };
-        let name = if d.by_card { "carte graphique" } else { "processeur" };
-        crate::journal!("image en {} × {}, décompression : {name}", s.w, s.h);
         self.decoder = Some(d);
-        Ok(name.into())
+        crate::journal!("image en {} × {}, compression : {}, décompression : {}", s.w, s.h, s.encoder, self.decoder());
+        Ok(())
     }
 
-    fn show(&mut self, data: &[u8], visible: bool) -> Result<bool> {
+    fn show(&mut self, data: &[u8], visible: bool) -> Result<Option<usize>> {
         let d = self.decoder.as_mut().ok_or_else(|| anyhow!("décompression pas prête"))?;
-        let Some(i) = d.feed(data)? else { return Ok(false) };
-        let size = d.size;
-        self.keep(i, size)?;
-        if visible {
-            self.paint()?;
+        let (size, by_card) = (d.size, d.by_card);
+        let r = d.feed(data).map(|i| i.map(|i| (i, d.size)));
+        let r = r.and_then(|got| match got {
+            Some(((i, age), size)) => self.keep(i, size).map(|_| Some(age)),
+            None => Ok(None),
+        });
+        if let Ok(Some(age)) = r {
+            self.fruitless = 0;
+            if visible {
+                self.paint()?;
+            }
+            return Ok(visible.then_some(age));
         }
-        Ok(visible)
+        self.fruitless += 1;
+        if by_card && self.fruitless >= PATIENCE {
+            // Certaines cartes annoncent savoir le faire, puis échouent : le processeur prend le relais.
+            crate::journal!("la carte graphique ne décompresse pas l'image ({}), passage au processeur", r.err().map(|e| format!("{e:#}")).unwrap_or_else(|| "aucune image".into()));
+            (self.video, self.fruitless) = (false, 0);
+            self.decoder = Some(Decoder::new(None, size.0, size.1)?);
+            return Err(anyhow!("changement de décompresseur"));
+        }
+        r.map(|_| None)
     }
 
     fn stats(&mut self, s: &Stats) {

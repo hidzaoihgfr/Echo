@@ -1,6 +1,6 @@
 //! Décompression de la vidéo par Windows : par la carte graphique du portable si elle le peut, sinon par le processeur.
 use super::gpu::Gpu;
-use super::soft::{pack, sample};
+use super::soft::{pack, sample, FRAME};
 use anyhow::{anyhow, bail, Context, Result};
 use std::mem::ManuallyDrop;
 use windows::core::Interface;
@@ -69,8 +69,8 @@ impl Decoder {
         bail!("le décompresseur ne propose pas le bon format")
     }
 
-    /// Décompresse une image. Renvoie la plus récente, s'il y en a une.
-    pub fn feed(&mut self, data: &[u8]) -> Result<Option<Image>> {
+    /// Décompresse une image. Renvoie la plus récente qui soit prête, et son âge : 0 si c'est celle qu'on vient de donner.
+    pub fn feed(&mut self, data: &[u8]) -> Result<Option<(Image, usize)>> {
         unsafe {
             let s = sample(data.len(), self.count, |b| b.copy_from_slice(data))?;
             self.count += 1;
@@ -79,14 +79,14 @@ impl Decoder {
                 if e.code() != MF_E_NOTACCEPTING {
                     return Err(e.into());
                 }
-                last = self.drain()?.or(last);
+                last = self.drain()?;
                 self.mft.ProcessInput(0, &s, 0)?;
             }
             Ok(self.drain()?.or(last))
         }
     }
 
-    unsafe fn drain(&mut self) -> Result<Option<Image>> {
+    unsafe fn drain(&mut self) -> Result<Option<(Image, usize)>> {
         let mut last = None;
         loop {
             let info = self.mft.GetOutputStreamInfo(0)?;
@@ -107,7 +107,9 @@ impl Decoder {
             match r {
                 Ok(()) => {
                     if let Some(s) = got {
-                        last = Some(self.open(s)?);
+                        // Chaque image garde la date qu'on lui a donnée : son numéro.
+                        let n = s.GetSampleTime().map(|t| (t + FRAME / 2) / FRAME).unwrap_or(self.count - 1);
+                        last = Some((self.open(s)?, (self.count - 1 - n).max(0) as usize));
                     }
                 }
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(last),

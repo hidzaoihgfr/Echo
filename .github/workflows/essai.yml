@@ -30,7 +30,14 @@ jobs:
         # Cette édition de Windows est livrée sans eux, contrairement à un PC ordinaire.
         run: Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded
       - name: Essais du code
-        run: cargo test --locked --release --features essai -- --nocapture
+        shell: pwsh
+        run: |
+          # Faux pilote NVIDIA : ces machines n'ont pas de carte graphique.
+          gcc -shared -O1 -I .github/essai/nvidia -o faux-nvidia.dll .github/essai/nvidia/faux.c
+          if ($LASTEXITCODE) { exit 1 }
+          $env:ECHO_FAUX_NVIDIA = "$pwd\faux-nvidia.dll"
+          cargo test --locked --release --features essai -- --nocapture
+          exit $LASTEXITCODE
       - name: Compiler
         run: cargo build --locked --release --features essai
       - name: Préparer Windows

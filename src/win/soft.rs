@@ -23,7 +23,7 @@ pub struct Soft {
 }
 
 /// Durée d'une image à 60 par seconde, en unités de 100 ns.
-const FRAME: i64 = 166_667;
+pub const FRAME: i64 = 166_667;
 
 pub fn pack(a: u32, b: u32) -> u64 {
     (a as u64) << 32 | b as u64

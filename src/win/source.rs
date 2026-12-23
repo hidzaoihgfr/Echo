@@ -22,7 +22,7 @@ pub struct Planes {
 
 impl Planes {
     /// Une seule texture, pour la puce vidéo.
-    fn joined(gpu: &Gpu, w: u32, h: u32) -> Result<Planes> {
+    pub fn joined(gpu: &Gpu, w: u32, h: u32) -> Result<Planes> {
         let y = gpu.texture(w, h, DXGI_FORMAT_NV12, D3D11_USAGE_DEFAULT, D3D11_BIND_RENDER_TARGET.0 as u32, 0)?;
         Ok(Planes { w, h, to_y: gpu.target(&y, DXGI_FORMAT_R8_UNORM)?, to_uv: gpu.target(&y, DXGI_FORMAT_R8G8_UNORM)?, y, uv: None })
     }
@@ -202,7 +202,7 @@ mod tests {
             let data = enc.encode(n == 1).unwrap();
             assert!(!data.is_empty(), "image {n} retenue par le compresseur");
             match dec.feed(&data).unwrap() {
-                Some(Image::Memory { bytes, .. }) => check("secours", w as usize, h as usize, dec.size.1 as usize, &bytes),
+                Some((Image::Memory { bytes, .. }, 0)) => check("secours", w as usize, h as usize, dec.size.1 as usize, &bytes),
                 _ => panic!("image {n} retenue par le décompresseur"),
             }
         }

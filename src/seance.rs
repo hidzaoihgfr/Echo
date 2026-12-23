@@ -240,10 +240,13 @@ pub trait View {
     /// Attend une image ou un événement de la fenêtre. `false` : l'utilisateur a fermé.
     fn wait(&mut self, time: Duration) -> bool;
     fn bell(&self) -> Arc<dyn Bell>;
-    /// Prépare une nouvelle taille d'image. Renvoie qui décompresse, pour les mesures.
-    fn start(&mut self, s: &Start) -> Result<String>;
-    /// Décompresse, et affiche si `visible`. Renvoie `true` si une image a vraiment été affichée.
-    fn show(&mut self, data: &[u8], visible: bool) -> Result<bool>;
+    /// Prépare une nouvelle taille d'image.
+    fn start(&mut self, s: &Start) -> Result<()>;
+    /// Qui décompresse, pour les mesures.
+    fn decoder(&self) -> String;
+    /// Décompresse, et affiche si `visible`. Renvoie l'âge de l'image affichée, en images : 0 si c'est bien celle-ci,
+    /// 1 si le décompresseur en retient une… `None` si rien n'a été affiché.
+    fn show(&mut self, data: &[u8], visible: bool) -> Result<Option<usize>>;
     fn stats(&mut self, s: &Stats);
 }
 
@@ -313,6 +316,8 @@ fn display(view: &mut dyn View, writer: &Mutex<Writer>, inbox: &Mutex<Inbox>, li
     let mut pinged = Instant::now() - PING_EVERY;
     let mut since = Instant::now();
     let (mut shown, mut delays) = (0u32, Vec::<f32>::new());
+    // Dates des dernières images reçues, la plus récente en premier.
+    let mut dates = VecDeque::<i64>::new();
     let mut asked = Instant::now() - Duration::from_secs(1);
     let mut ready = false;
     while !stop.asked() {
@@ -330,20 +335,23 @@ fn display(view: &mut dyn View, writer: &Mutex<Writer>, inbox: &Mutex<Inbox>, li
             let last = batch.is_empty();
             match item {
                 Item::Start(s) => {
-                    stats.decoder = view.start(&s)?;
+                    view.start(&s)?;
                     (stats.encoder, stats.w, stats.h) = (s.encoder, s.w, s.h);
                     ready = true;
                 }
                 Item::Frame(seq, at, data) => {
-                    match if ready { view.show(&data, last) } else { Ok(false) } {
-                        Ok(true) => {
+                    dates.push_front(at);
+                    dates.truncate(32);
+                    match if ready { view.show(&data, last) } else { Ok(None) } {
+                        Ok(Some(age)) => {
                             shown += 1;
                             let now = now_us();
+                            let at = dates.get(age).copied().unwrap_or(0);
                             if let Some(o) = inbox.lock().offset.get().filter(|_| at != 0) {
                                 delays.push(((now + o - at) as f32 / 1000.0).max(0.0));
                             }
                         }
-                        Ok(false) => {}
+                        Ok(None) => {}
                         Err(e) => {
                             // Une image abîmée : une image complète remet tout d'aplomb.
                             if asked.elapsed() > Duration::from_millis(500) {
@@ -364,6 +372,7 @@ fn display(view: &mut dyn View, writer: &Mutex<Writer>, inbox: &Mutex<Inbox>, li
                 let mut b = inbox.lock();
                 (std::mem::take(&mut b.bytes), b.offset.trip())
             };
+            stats.decoder = view.decoder();
             stats.fps = shown as f32 / t;
             stats.mbps = bytes as f32 * 8.0 / 1e6 / t;
             stats.trip = trip.map(|t| t as f32 / 1000.0);
@@ -459,17 +468,20 @@ mod tests {
         fn bell(&self) -> Arc<dyn Bell> {
             self.bell.clone()
         }
-        fn start(&mut self, s: &Start) -> Result<String> {
+        fn start(&mut self, s: &Start) -> Result<()> {
             self.starts.push(s.h);
-            Ok("faux".into())
+            Ok(())
         }
-        fn show(&mut self, data: &[u8], visible: bool) -> Result<bool> {
+        fn decoder(&self) -> String {
+            "faux".into()
+        }
+        fn show(&mut self, data: &[u8], visible: bool) -> Result<Option<usize>> {
             std::thread::sleep(self.slow);
             self.seen.push(u32::from_le_bytes(data[..4].try_into().unwrap()));
             if std::mem::take(&mut self.broken) {
                 bail!("abîmée");
             }
-            Ok(visible)
+            Ok(visible.then_some(0))
         }
         fn stats(&mut self, s: &Stats) {
             self.last = s.clone();

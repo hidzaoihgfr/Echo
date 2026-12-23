@@ -8,8 +8,12 @@ use anyhow::{anyhow, bail, Result};
 use std::ffi::{c_void, CStr};
 use std::rc::Rc;
 use sys::*;
-use windows::core::{s, w, Interface, GUID};
-use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows::core::{s, Interface, GUID};
+#[cfg(not(test))]
+use windows::core::w;
+use windows::Win32::System::LibraryLoader::GetProcAddress;
+#[cfg(not(test))]
+use windows::Win32::System::LibraryLoader::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
 
 /// Numéro de version que NVIDIA demande au début de chaque structure.
 const fn ver(n: u32) -> u32 {
@@ -35,7 +39,14 @@ pub struct Nvenc {
 
 fn functions() -> Result<NV_ENCODE_API_FUNCTION_LIST> {
     unsafe {
+        #[cfg(not(test))]
         let lib = LoadLibraryExW(w!("nvEncodeAPI64.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).map_err(|_| anyhow!("pas de pilote NVIDIA"))?;
+        // Essais : un faux pilote, qui vérifie tout ce qu'on lui envoie.
+        #[cfg(test)]
+        let lib = {
+            let path = super::wide(&std::env::var("ECHO_FAUX_NVIDIA").map_err(|_| anyhow!("pas de pilote NVIDIA"))?);
+            windows::Win32::System::LibraryLoader::LoadLibraryW(windows::core::PCWSTR(path.as_ptr()))?
+        };
         let max = GetProcAddress(lib, s!("NvEncodeAPIGetMaxSupportedVersion")).ok_or_else(|| anyhow!("pilote NVIDIA incomplet"))?;
         let make = GetProcAddress(lib, s!("NvEncodeAPICreateInstance")).ok_or_else(|| anyhow!("pilote NVIDIA incomplet"))?;
         let max: unsafe extern "C" fn(*mut u32) -> NVENCSTATUS = std::mem::transmute(max);
@@ -227,6 +238,34 @@ impl Drop for Nvenc {
                 self.f.nvEncDestroyBitstreamBuffer.map(|f| f(self.enc, self.out));
             }
             self.f.nvEncDestroyEncoder.map(|f| f(self.enc));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win::gpu::Gpu;
+
+    /// Contre le faux pilote NVIDIA (.github/essai/nvidia), qui refuse toute demande que le vrai refuserait.
+    #[test]
+    fn speaks_nvidia() {
+        if std::env::var_os("ECHO_FAUX_NVIDIA").is_none() {
+            return println!("faux pilote NVIDIA absent : rien à vérifier");
+        }
+        let (gpu, _) = Gpu::for_view().unwrap();
+        for (w, h) in [(1920, 1080), (1366, 768)] {
+            let planes = match Planes::joined(&gpu, w, h) {
+                Ok(p) => Rc::new(p),
+                Err(e) => return println!("NV12 impossible sur {} : {e:#}", gpu.name),
+            };
+            let mut e = Nvenc::new(&gpu.device, planes, 20_000_000).unwrap();
+            for (n, complete) in [true, false, false, true, false].into_iter().enumerate() {
+                assert_eq!(e.encode(complete).unwrap(), [b'F', b'A', b'U', b'X', complete as u8, n as u8]);
+                if n == 2 {
+                    e.set_rate(9_000_000).unwrap();
+                }
+            }
         }
     }
 }
