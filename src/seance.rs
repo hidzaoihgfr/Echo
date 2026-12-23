@@ -523,6 +523,84 @@ mod tests {
         assert!(eyes.last.delay.is_none() || eyes.last.delay.unwrap() < 1500.0, "{:?}", eyes.last);
     }
 
+    /// Mauvais Wi-Fi : débit limité, et une coupure de 150 ms à chaque seconde.
+    fn bad_wifi(from: TcpStream, to: TcpStream, bits: f64) {
+        use std::io::{Read, Write};
+        let pipe = move |mut a: TcpStream, mut b: TcpStream| {
+            std::thread::spawn(move || {
+                let (t0, mut free) = (Instant::now(), Instant::now());
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = a.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    free = free.max(Instant::now()) + Duration::from_secs_f64(n as f64 * 8.0 / bits);
+                    let in_second = t0.elapsed().subsec_millis();
+                    if in_second < 150 {
+                        free += Duration::from_millis(150 - in_second as u64);
+                    }
+                    std::thread::sleep(free.saturating_duration_since(Instant::now()));
+                    if b.write_all(&buf[..n]).is_err() {
+                        break;
+                    }
+                }
+                let _ = b.shutdown(std::net::Shutdown::Write);
+            });
+        };
+        pipe(from.try_clone().unwrap(), to.try_clone().unwrap());
+        pipe(to, from);
+    }
+
+    /// Faux écran très animé : ses images pèsent exactement ce que permet le débit choisi, à 60 par seconde.
+    struct Busy {
+        bits: Arc<AtomicU32>,
+        next: Instant,
+    }
+    impl Source for Busy {
+        fn next(&mut self, _: Duration, _: bool) -> Result<Next> {
+            std::thread::sleep(self.next.saturating_duration_since(Instant::now()));
+            // Après une attente, on repart de maintenant : pas de rattrapage, comme pour un vrai écran.
+            self.next = self.next.max(Instant::now()) + Duration::from_micros(16_667);
+            Ok(Next::Picture(Picture { data: vec![7; (self.bits.load(Ordering::Relaxed) / 8 / 60) as usize], shown: now_us() }))
+        }
+        fn set_rate(&mut self, bits: u32) {
+            self.bits.store(bits, Ordering::Relaxed);
+        }
+        fn start(&self) -> Start {
+            Start { w: 1920, h: 1080, encoder: "faux".into() }
+        }
+    }
+
+    #[test]
+    fn stays_fluid_on_a_bad_network() {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relay = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (at, via) = (l.local_addr().unwrap(), relay.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let a = relay.accept().unwrap().0;
+            let b = TcpStream::connect(at).unwrap();
+            a.set_nodelay(true).unwrap();
+            b.set_nodelay(true).unwrap();
+            // 12 Mb/s, alors que la séance démarre à 20.
+            bad_wifi(a, b, 12e6);
+        });
+        let p = |id: &str| Peer { id: id.into(), name: id.into() };
+        let server = std::thread::spawn(move || answer(l.accept().unwrap().0, &p("b"), false, |_| Some([9; 32]), |_, _| {}).unwrap().0);
+        let c = call(TcpStream::connect(via).unwrap(), &p("a"), Some([9; 32]), |_| None).unwrap().0;
+        let s = server.join().unwrap();
+
+        let bits = Arc::new(AtomicU32::new(START_RATE));
+        let busy = Busy { bits: bits.clone(), next: Instant::now() };
+        let main = std::thread::spawn(move || send(c, |_| Ok(Box::new(busy)), Default::default(), Stop::default()));
+        let mut eyes = Eyes { bell: Default::default(), starts: vec![], seen: vec![], slow: Duration::ZERO, until: Instant::now() + Duration::from_millis(9200), broken: false, last: Stats::default() };
+        receive(s, Screen { w: 1, h: 1 }, &mut eyes, Default::default(), Stop::default()).unwrap();
+        main.join().unwrap().unwrap();
+        let (last, bits) = (eyes.last, bits.load(Ordering::Relaxed));
+        println!("mauvais Wi-Fi : {last:?}, débit choisi {:.1} Mb/s", bits as f32 / 1e6);
+        assert!(bits < 12_000_000, "le débit doit passer sous celui du réseau : {bits}");
+        assert!(last.fps > 35.0 && last.delay.unwrap() < 90.0, "{last:?}");
+    }
+
     #[test]
     fn lowers_the_rate_when_the_network_is_late() {
         let mut r = Rate::default();
@@ -540,7 +618,9 @@ mod tests {
         assert!(second(&mut r, 1).is_none(), "une attente isolée ne compte pas");
         let up = (0..40).filter(|_| second(&mut r, 0).is_some()).count();
         assert!(up > 5 && r.bits == MAX_RATE, "{up} {}", r.bits);
-        (0..40).for_each(|_| drop(second(&mut r, 60)));
+        for _ in 0..40 {
+            second(&mut r, 60);
+        }
         assert_eq!(r.bits, MIN_RATE);
     }
 

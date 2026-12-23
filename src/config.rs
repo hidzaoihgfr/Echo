@@ -1,6 +1,7 @@
 //! Réglages gardés sur ce PC. Les secrets de liaison y sont protégés par Windows : seul ce compte peut les relire.
 use crate::canal::{random, Peer, Secret};
 use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
 use std::path::PathBuf;
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -19,7 +20,7 @@ struct Known {
     secret: String,
     /// Dernière adresse connue.
     #[serde(default)]
-    ip: Option<String>,
+    ip: Option<IpAddr>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -84,10 +85,15 @@ impl Config {
         protect::open(&hex::decode(&k.secret).ok()?)?.try_into().ok()
     }
 
-    pub fn remember(&mut self, peer: &Peer, secret: &Secret) {
+    /// PC connu joint la dernière fois à cette adresse.
+    pub fn at(&self, ip: IpAddr) -> Option<String> {
+        self.known.iter().rev().find(|k| k.ip == Some(ip)).map(|k| k.id.clone())
+    }
+
+    pub fn remember(&mut self, peer: &Peer, secret: &Secret, ip: Option<IpAddr>) {
         self.known.retain(|k| k.id != peer.id);
         if let Some(s) = protect::seal(secret) {
-            self.known.push(Known { id: peer.id.clone(), name: peer.name.clone(), secret: hex::encode(s), ip: None });
+            self.known.push(Known { id: peer.id.clone(), name: peer.name.clone(), secret: hex::encode(s), ip });
         }
         self.save();
     }
@@ -148,11 +154,13 @@ mod tests {
         let path = dir.join("r.json");
         let mut c = Config::from(path.clone());
         let p = Peer { id: "b".into(), name: "Portable".into() };
-        c.remember(&p, &[7; 32]);
+        let ip: IpAddr = "192.168.1.20".parse().unwrap();
+        c.remember(&p, &[7; 32], Some(ip));
         c.role = Some(Role::Main);
         c.save();
         let mut d = Config::from(path);
         assert_eq!((d.id.clone(), d.role, d.secret("b"), d.secret("c")), (c.id, Some(Role::Main), Some([7; 32]), None));
+        assert_eq!((d.at(ip).as_deref(), d.at("10.0.0.1".parse().unwrap())), (Some("b"), None));
         d.forget("b");
         assert!(d.secret("b").is_none());
         let _ = std::fs::remove_dir_all(dir);

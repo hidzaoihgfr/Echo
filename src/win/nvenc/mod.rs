@@ -123,6 +123,7 @@ impl Nvenc {
         let h = &mut c.encodeCodecConfig.h264Config;
         h.idrPeriod = NVENC_INFINITE_GOPLENGTH;
         h.set_repeatSPSPPS(1);
+        h.chromaFormatIDC = 1;
         // Une seule image de référence : le portable n'a aucune raison d'en retenir avant d'afficher.
         h.maxNumRefFrames = 1;
         let v = &mut h.h264VUIParameters;

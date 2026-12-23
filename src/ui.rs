@@ -548,7 +548,8 @@ impl eframe::App for App {
                 });
             });
         });
-        // Quatre fois par seconde suffisent à suivre la séance, sans travailler pour rien.
-        ui.ctx().request_repaint_after(Duration::from_millis(250));
+        // Les mesures changent une fois par seconde : inutile de redessiner plus souvent pendant une séance.
+        let live = matches!(self.shared.phase(), Phase::Live(_));
+        ui.ctx().request_repaint_after(Duration::from_millis(if live { 1000 } else { 250 }));
     }
 }

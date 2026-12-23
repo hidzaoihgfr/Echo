@@ -154,3 +154,78 @@ impl Source for VirtualScreen {
         Start { w: self.size.0, h: self.size.1, encoder: self.encoder.clone() }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::win::decode::{Decoder, Image};
+    use crate::win::soft::Soft;
+
+    const BARS: [[u8; 3]; 8] = [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 255], [0, 0, 0], [128, 128, 128], [165, 176, 255], [255, 160, 40]];
+
+    /// Valeurs attendues pour une couleur (BT.709, plage réduite).
+    fn expected(c: [u8; 3]) -> [f64; 3] {
+        let [r, g, b] = c.map(|v| v as f64 / 255.0);
+        let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        [16.0 + 219.0 * y, 128.0 + 224.0 * (b - y) / 1.8556, 128.0 + 224.0 * (r - y) / 1.5748]
+    }
+
+    /// Luminance puis couleurs d'une image NV12, au milieu de chaque bande.
+    fn check(what: &str, w: usize, h: usize, coded: usize, px: &[u8]) {
+        for (i, c) in BARS.iter().enumerate() {
+            let (x, y) = (w * (2 * i + 1) / 16, h / 2);
+            let uv = w * coded + (y / 2) * w + (x / 2) * 2;
+            let got = [px[y * w + x], px[uv], px[uv + 1]];
+            for (g, e) in got.iter().zip(expected(*c)) {
+                assert!((*g as f64 - e).abs() < 3.0, "{what}, bande {i} : {got:?} au lieu de {:?}", expected(*c));
+            }
+        }
+    }
+
+    #[test]
+    fn colors_survive_the_trip() {
+        crate::win::init_thread().unwrap();
+        let (gpu, _) = Gpu::for_view().unwrap();
+        let (w, h) = (640u32, 368u32);
+        let t = gpu.texture(w, h, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE.0 as u32, 0).unwrap();
+        let px: Vec<u8> = (0..h).flat_map(|_| (0..w).flat_map(move |x| { let [r, g, b] = BARS[(x * 8 / w) as usize]; [b, g, r, 255] })).collect();
+        unsafe { gpu.ctx.UpdateSubresource(&t, 0, None, px.as_ptr() as *const _, w * 4, 0) };
+        let view = gpu.read(&t, DXGI_FORMAT_B8G8R8A8_UNORM).unwrap();
+        let painter = gpu.painter().unwrap();
+
+        // Chemin de secours : conversion, compression, décompression.
+        let split = Rc::new(Planes::split(&gpu, w, h).unwrap());
+        split.fill(&painter, &view);
+        let mut enc = Soft::new(&gpu, split, 8_000_000).unwrap();
+        let mut dec = Decoder::new(None, w, h).unwrap();
+        for n in 1..=3 {
+            let data = enc.encode(n == 1).unwrap();
+            assert!(!data.is_empty(), "image {n} retenue par le compresseur");
+            match dec.feed(&data).unwrap() {
+                Some(Image::Memory { bytes, .. }) => check("secours", w as usize, h as usize, dec.size.1 as usize, &bytes),
+                _ => panic!("image {n} retenue par le décompresseur"),
+            }
+        }
+
+        // Chemin de la carte NVIDIA : une seule texture. Toutes les machines d'essai ne le permettent pas.
+        match Planes::joined(&gpu, w, h) {
+            Err(e) => println!("NV12 impossible sur {} : {e:#}", gpu.name),
+            Ok(j) => {
+                j.fill(&painter, &view);
+                let c = gpu.texture(w, h, DXGI_FORMAT_NV12, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32).unwrap();
+                let mut px = vec![];
+                unsafe {
+                    gpu.ctx.CopyResource(&c, &j.y);
+                    let mut m = D3D11_MAPPED_SUBRESOURCE::default();
+                    gpu.ctx.Map(&c, 0, D3D11_MAP_READ, 0, Some(&mut m)).unwrap();
+                    for y in 0..(h * 3 / 2) as usize {
+                        px.extend_from_slice(std::slice::from_raw_parts((m.pData as *const u8).add(y * m.RowPitch as usize), w as usize));
+                    }
+                    gpu.ctx.Unmap(&c, 0);
+                }
+                check("carte", w as usize, h as usize, h as usize, &px);
+                println!("NV12 vérifié sur {}", gpu.name);
+            }
+        }
+    }
+}

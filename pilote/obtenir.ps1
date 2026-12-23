@@ -2,7 +2,7 @@
 # qui a été contrôlé : même contenu, et signature valide de la SignPath Foundation.
 $ErrorActionPreference = "Stop"
 $version = "26.12.3"
-$attendu = ""
+$attendu = "9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066"
 $ici = $PSScriptRoot
 gh release download $version --repo VirtualDrivers/Virtual-Display-Driver --pattern "VirtualDisplayDriver-x64.Driver.Only.zip" --dir $ici --clobber
 $zip = "$ici\VirtualDisplayDriver-x64.Driver.Only.zip"

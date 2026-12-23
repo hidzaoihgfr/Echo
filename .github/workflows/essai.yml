@@ -30,7 +30,7 @@ jobs:
         # Cette édition de Windows est livrée sans eux, contrairement à un PC ordinaire.
         run: Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded
       - name: Essais du code
-        run: cargo test --locked --release --features essai
+        run: cargo test --locked --release --features essai -- --nocapture
       - name: Compiler
         run: cargo build --locked --release --features essai
       - name: Préparer Windows
@@ -57,3 +57,15 @@ jobs:
         with:
           name: images
           path: essai/*.png
+      # La version à donner : la même, sans les commandes d'essai.
+      - name: Version à installer
+        shell: pwsh
+        run: |
+          cargo build --locked --release
+          New-Item -ItemType Directory -Force sortie | Out-Null
+          Copy-Item target\release\echo.exe sortie\Echo.exe
+          "taille : $([Math]::Round((Get-Item sortie\Echo.exe).Length / 1MB, 1)) Mo"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Echo
+          path: sortie/Echo.exe

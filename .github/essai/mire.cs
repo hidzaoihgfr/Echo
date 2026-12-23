@@ -1,11 +1,11 @@
-// Mire : des couleurs connues et un carré qui bouge, en plein sur l'écran virtuel dès qu'il apparaît.
+// Mire : des couleurs connues, un carré qui bouge et la souris sur la bande noire, sur l'écran virtuel dès qu'il apparaît.
 using System; using System.Drawing; using System.Linq; using System.Windows.Forms;
 class Mire : Form {
   static readonly Color[] Bandes = { Color.FromArgb(255, 0, 0), Color.FromArgb(0, 255, 0), Color.FromArgb(0, 0, 255), Color.White, Color.Black, Color.FromArgb(128, 128, 128), Color.FromArgb(165, 176, 255), Color.FromArgb(255, 160, 40) };
   int n;
   Mire(Rectangle r) {
     FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Bounds = r; DoubleBuffered = true; ShowInTaskbar = false; TopMost = true;
-    var t = new Timer { Interval = 15 }; t.Tick += (s, e) => { n++; Invalidate(new Rectangle(0, Height * 3 / 4, Width, Height / 4)); }; t.Start();
+    var t = new Timer { Interval = 15 }; t.Tick += (s, e) => { n++; Cursor.Position = new Point(r.Left + r.Width * 9 / 16, r.Top + r.Height / 2); Invalidate(new Rectangle(0, Height * 3 / 4, Width, Height / 4)); }; t.Start();
   }
   protected override void OnPaint(PaintEventArgs e) {
     for (int i = 0; i < 8; i++) using (var b = new SolidBrush(Bandes[i])) e.Graphics.FillRectangle(b, Width * i / 8, 0, Width / 8 + 1, Height * 3 / 4);

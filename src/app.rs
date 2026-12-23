@@ -61,14 +61,15 @@ impl Shared {
 /// Ce PC attend qu'un ordinateur principal l'appelle. S'arrête quand on le lâche.
 pub struct Host {
     stop: Arc<AtomicBool>,
-    session: Stop,
+    /// Séance en cours : chacune a son propre arrêt.
+    session: Arc<Mutex<Stop>>,
     _card: decouverte::Running,
 }
 
 impl Drop for Host {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        self.session.now();
+        self.session.lock().now();
     }
 }
 
@@ -80,7 +81,7 @@ impl Host {
         let l = TcpListener::bind((Ipv4Addr::UNSPECIFIED, PORT)).context(used)?;
         l.set_nonblocking(true)?;
         let card = decouverte::answer(Card { id: me.id.clone(), name: me.name.clone(), w: screen.w, h: screen.h }, PORT).context(used)?;
-        let (stop, session) = (Arc::new(AtomicBool::new(false)), Stop::default());
+        let (stop, session) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Stop::default())));
         let (end, s) = (stop.clone(), session.clone());
         let busy = Arc::new(AtomicBool::new(false));
         std::thread::spawn(move || {
@@ -89,9 +90,13 @@ impl Host {
                     std::thread::sleep(Duration::from_millis(100));
                     continue;
                 };
-                let (shared, me, busy, stop) = (shared.clone(), me.clone(), busy.clone(), s.clone());
+                let (shared, me, busy) = (shared.clone(), me.clone(), busy.clone());
+                let taken = busy.swap(true, Ordering::SeqCst);
+                let stop = Stop::default();
+                if !taken {
+                    *s.lock() = stop.clone();
+                }
                 std::thread::spawn(move || {
-                    let taken = busy.swap(true, Ordering::SeqCst);
                     let r = tcp.set_nonblocking(false).map_err(Into::into).and_then(|_| serve(&shared, &me, tcp, taken, screen, full, stop));
                     if !taken {
                         busy.store(false, Ordering::SeqCst);
@@ -115,7 +120,7 @@ fn serve(shared: &Shared, me: &Peer, tcp: TcpStream, busy: bool, screen: Screen,
     };
     let (link, peer, new) = canal::answer(tcp, me, busy, known, show)?;
     if let Some(k) = new {
-        shared.config.lock().remember(&peer, &k);
+        shared.config.lock().remember(&peer, &k, None);
     }
     shared.set(Phase::Live(peer.name.clone()));
     show_session(shared, link, &peer, screen, full, stop)
@@ -187,6 +192,8 @@ impl Drop for Call {
 
 fn call(shared: &Arc<Shared>, ip: IpAddr, id: Option<String>, typed: Receiver<Option<String>>, stop: Stop) -> Result<()> {
     let me = shared.config.lock().me();
+    // Adresse tapée à la main : c'est peut-être un PC déjà connu.
+    let id = id.or_else(|| shared.config.lock().at(ip));
     let mut secret = id.as_deref().and_then(|i| shared.config.lock().secret(i));
     loop {
         let tcp = TcpStream::connect_timeout(&SocketAddr::new(ip, PORT), Duration::from_secs(5))?;
@@ -201,7 +208,7 @@ fn call(shared: &Arc<Shared>, ip: IpAddr, id: Option<String>, typed: Receiver<Op
         match canal::call(tcp, &me, secret, ask) {
             Ok((link, peer, new)) => {
                 if let Some(k) = new {
-                    shared.config.lock().remember(&peer, &k);
+                    shared.config.lock().remember(&peer, &k, Some(ip));
                 }
                 shared.set(Phase::Live(peer.name.clone()));
                 return send_session(shared, link, stop);

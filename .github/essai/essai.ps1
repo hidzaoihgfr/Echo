@@ -7,31 +7,39 @@ $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & $csc /nologo /target:exe /out:"$d\mire.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll .github\essai\mire.cs
 
 function lancer($nom, $arguments, $reglages) {
-  $env:ECHO_REGLAGES = "$d\$reglages"; $env:ECHO_CODE = "$d\code.txt"; $env:ECHO_PHOTO = "$d\photo.bmp"
+  $env:ECHO_REGLAGES = "$d\$reglages"; $env:ECHO_CODE = "$d\code.txt"; $env:ECHO_PHOTOS = $d; $env:ECHO_SEANCES = 2
   Start-Process $exe $arguments -PassThru -NoNewWindow -RedirectStandardOutput "$d\$nom.txt" -RedirectStandardError "$d\$nom.err.txt"
 }
+function lire($nom) { "--- $nom"; Get-Content "$d\$nom.txt", "$d\$nom.err.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -First 90 }
 $echecs = 0
+Remove-Item "$d\code.txt", "$d\photo*" -ErrorAction SilentlyContinue
+# Un seul deuxième écran pour les deux séances, comme un portable qu'on laisse ouvert.
+$ecran = lancer "ecran" "--essai-ecran $(2 * $secondes + 60)" "b"; $null = $ecran.Handle
+Start-Sleep 2
 foreach ($tour in 1, 2) {
   "=== séance $tour"
-  Remove-Item "$d\code.txt", "$d\photo.bmp" -ErrorAction SilentlyContinue
-  $ecran = lancer "ecran$tour" "--essai-ecran $($secondes + 25)" "b"; $null = $ecran.Handle
-  Start-Sleep 2
   $mire = Start-Process "$d\mire.exe" "$($secondes + 20)" -PassThru -NoNewWindow -RedirectStandardOutput "$d\mire$tour.txt"
   # La deuxième fois, les deux PC se connaissent déjà : aucun code.
   if ($tour -eq 2) { $env:ECHO_ID = (Get-Content "$d\b\reglages.json" | ConvertFrom-Json).id }
   $principal = lancer "principal$tour" "--essai-principal $secondes" "a"; $null = $principal.Handle
   if (-not $principal.WaitForExit(($secondes + 20) * 1000)) { "ÉCHEC | l'ordinateur principal ne s'arrête pas"; $principal.Kill(); $echecs++ }
-  if (-not $ecran.WaitForExit(20000)) { "ÉCHEC | le deuxième écran ne s'arrête pas"; $ecran.Kill(); $echecs++ }
   if (-not $mire.HasExited) { $mire.Kill() }
-  foreach ($f in "principal$tour", "ecran$tour", "mire$tour") { "--- $f"; Get-Content "$d\$f.txt", "$d\$f.err.txt" -Encoding UTF8 -ErrorAction SilentlyContinue | Select-Object -First 60 }
-  "codes de sortie : principal $($principal.ExitCode), écran $($ecran.ExitCode)"
-  if ($principal.ExitCode -or $ecran.ExitCode) { $echecs++ }
+  lire "principal$tour"; lire "mire$tour"
+  "code de sortie : $($principal.ExitCode)"
+  if ($principal.ExitCode) { $echecs++ }
+  Start-Sleep 2
+}
+if (-not $ecran.WaitForExit(20000)) { "ÉCHEC | le deuxième écran ne s'arrête pas"; $ecran.Kill(); $echecs++ }
+lire "ecran"
+"code de sortie : $($ecran.ExitCode)"
+if ($ecran.ExitCode) { $echecs++ }
 
+foreach ($tour in 1, 2) {
   Add-Type -AssemblyName System.Drawing
-  if (Test-Path "$d\photo.bmp") {
-    $i = [Drawing.Bitmap]::FromFile("$d\photo.bmp")
+  if (Test-Path "$d\photo$tour.bmp") {
+    $i = [Drawing.Bitmap]::FromFile("$d\photo$tour.bmp")
     $i.Save("$d\photo$tour.png", [Drawing.Imaging.ImageFormat]::Png)
-    "image reçue : $($i.Width) × $($i.Height)"
+    "séance $tour, image reçue : $($i.Width) × $($i.Height)"
     $bandes = @(255,0,0), @(0,255,0), @(0,0,255), @(255,255,255), @(0,0,0), @(128,128,128), @(165,176,255), @(255,160,40)
     for ($k = 0; $k -lt 8; $k++) {
       $p = $i.GetPixel([int]($i.Width * ($k + 0.5) / 8), [int]($i.Height / 3)); $v = $bandes[$k]
@@ -39,6 +47,10 @@ foreach ($tour in 1, 2) {
       "bande $k : attendu $($v -join ','), reçu $($p.R),$($p.G),$($p.B), écart $e"
       if ($e -gt 6) { "ÉCHEC | couleur"; $echecs++ }
     }
+    # La souris est posée au milieu de la bande noire : ses pixels clairs doivent s'y voir.
+    $cx = [int]($i.Width * 9 / 16); $cy = [int]($i.Height / 2); $clairs = 0
+    for ($x = -4; $x -lt 40; $x += 2) { for ($y = -4; $y -lt 40; $y += 2) { if ($i.GetPixel($cx + $x, $cy + $y).GetBrightness() -gt 0.4) { $clairs++ } } }
+    "souris : $clairs points clairs"
     $i.Dispose()
   } else { "ÉCHEC | aucune image reçue"; $echecs++ }
 }

@@ -61,7 +61,7 @@ winresource = "0.1"
 essai = []
 
 [profile.release]
-lto = "thin"
+strip = true
 
 # Le chiffrement non optimisé fausserait les essais de vitesse.
 [profile.dev.package."*"]

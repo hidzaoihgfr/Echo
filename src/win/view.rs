@@ -111,7 +111,11 @@ unsafe extern "system" fn on_panel(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, COLORREF(0x00f5f0ee));
         let mut inner = RECT { left: size, top: size * 2 / 3, right: r.right - size, bottom: r.bottom };
-        DrawTextW(dc, &mut text.borrow_mut(), &mut inner, DT_LEFT | DT_NOPREFIX);
+        // Copie : Windows lit un texte vide à une adresse invalide, et peut modifier celui qu'on lui donne.
+        let mut said = text.borrow().clone();
+        if !said.is_empty() {
+            DrawTextW(dc, &mut said, &mut inner, DT_LEFT | DT_NOPREFIX);
+        }
         SelectObject(dc, old);
         let _ = DeleteObject(font.into());
         let _ = EndPaint(hwnd, &ps);
@@ -130,7 +134,7 @@ impl Panel {
         let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED;
         let hwnd = CreateWindowExW(ex, w!("EchoMesures"), w!(""), WS_POPUP, at.left + 24 * k / 96, at.top + 24 * k / 96, width, height, Some(over), None, Some(me.into()), None)?;
         SetLayeredWindowAttributes(hwnd, COLORREF(0), 225, LWA_ALPHA)?;
-        let text: Box<std::cell::RefCell<Vec<u16>>> = Default::default();
+        let text = Box::new(std::cell::RefCell::new("En attente de la première image…".encode_utf16().collect::<Vec<u16>>()));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, &*text as *const _ as isize);
         Ok(Panel { hwnd, text, shown: false })
     }
@@ -216,7 +220,10 @@ impl Window {
             let swap = factory.CreateSwapChainForHwnd(&gpu.device, hwnd, &d, None, None).context("l'affichage n'a pas pu démarrer")?;
             let _ = factory.MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
             let panel = Panel::new(hwnd, area)?;
-            let _ = ShowWindow(hwnd, SW_SHOW);
+            // Un passage éclair au premier plan la fait passer devant tout, barre des tâches comprise.
+            for z in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                let _ = SetWindowPos(hwnd, Some(z), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+            }
             let _ = SetForegroundWindow(hwnd);
             // Le portable ne s'endort pas tant qu'il sert d'écran.
             SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
@@ -270,6 +277,8 @@ impl Window {
             let (w, h) = (r.right.max(1) as f32, r.bottom.max(1) as f32);
             let d = self.swap.GetDesc1()?;
             if (d.Width, d.Height) != (r.right.max(1) as u32, r.bottom.max(1) as u32) {
+                // Windows refuse tant qu'une ancienne image attend d'être libérée.
+                self.gpu.ctx.Flush();
                 self.swap.ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
             }
             let back: ID3D11Texture2D = self.swap.GetBuffer(0)?;
