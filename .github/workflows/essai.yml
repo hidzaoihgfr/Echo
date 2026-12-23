@@ -20,6 +20,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+          prefix-key: v2-rust
       - name: Pilote d'écran virtuel
         shell: pwsh
         env:

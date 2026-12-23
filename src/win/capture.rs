@@ -16,6 +16,8 @@ pub struct Capture {
     pub view: ID3D11ShaderResourceView,
     pub w: u32,
     pub h: u32,
+    /// Windows dessine la souris à part, hors de l'image : signalé une fois dans le journal.
+    apart: bool,
 }
 
 pub enum Grab {
@@ -73,7 +75,7 @@ impl Capture {
             let mode = dup.GetDesc().ModeDesc;
             let frame = gpu.texture(mode.Width, mode.Height, DXGI_FORMAT_B8G8R8A8_UNORM, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE.0 as u32, 0)?;
             let view = gpu.read(&frame, DXGI_FORMAT_B8G8R8A8_UNORM)?;
-            Ok(Capture { gpu, dup, frame, view, w: mode.Width, h: mode.Height })
+            Ok(Capture { gpu, dup, frame, view, w: mode.Width, h: mode.Height, apart: false })
         }
     }
 
@@ -86,6 +88,10 @@ impl Capture {
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(Grab::Still),
                 Err(e) if e.code() == DXGI_ERROR_ACCESS_LOST || e.code() == DXGI_ERROR_INVALID_CALL => return Ok(Grab::Lost),
                 Err(e) => return Err(e).context("La capture de l'écran s'est arrêtée"),
+            }
+            if info.LastMouseUpdateTime != 0 && info.PointerPosition.Visible.as_bool() && !self.apart {
+                self.apart = true;
+                crate::journal!("la souris est dessinée à part par Windows : elle manque dans l'image");
             }
             // Seule la souris a bougé : elle est déjà dessinée dans l'image par le pilote.
             let new = info.LastPresentTime != 0;

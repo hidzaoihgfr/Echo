@@ -51,7 +51,9 @@ foreach ($tour in 1, 2) {
     $cx = [int]($i.Width * 9 / 16); $cy = [int]($i.Height / 2); $clairs = 0
     for ($x = -4; $x -lt 40; $x += 2) { for ($y = -4; $y -lt 40; $y += 2) { if ($i.GetPixel($cx + $x, $cy + $y).GetBrightness() -gt 0.4) { $clairs++ } } }
     "souris : $clairs points clairs"
-    if ($clairs -lt 10 -or $clairs -gt 300) { "ÉCHEC | souris"; $echecs++ }
+    # Ces machines n'ont pas de souris : si Windows cache le curseur, il n'y a rien à vérifier.
+    if (Select-String -Quiet "curseur caché" "$d\mire$tour.txt" -Encoding utf8) { "souris : cachée par Windows, invérifiable ici" }
+    elseif ($clairs -lt 10 -or $clairs -gt 300) { "ÉCHEC | souris"; $echecs++ }
     # Une petite copie dans le journal, pour voir l'image sans la télécharger.
     $petite = New-Object Drawing.Bitmap 480, 270; $g = [Drawing.Graphics]::FromImage($petite); $g.DrawImage($i, 0, 0, 480, 270); $g.Dispose()
     $m = New-Object IO.MemoryStream; $petite.Save($m, [Drawing.Imaging.ImageFormat]::Jpeg)

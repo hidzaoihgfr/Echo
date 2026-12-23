@@ -7,10 +7,11 @@ class Mire : Form {
   [StructLayout(LayoutKind.Sequential)] struct Curseur { public int taille, etat; public IntPtr forme; public int x, y; }
   [DllImport("user32.dll")] static extern bool SystemParametersInfo(uint action, uint taille, ref Touches t, uint options);
   [DllImport("user32.dll")] static extern bool GetCursorInfo(ref Curseur c);
+  [DllImport("user32.dll")] static extern void mouse_event(uint quoi, int dx, int dy, uint donnees, UIntPtr extra);
   static string Souris() { var c = new Curseur { taille = Marshal.SizeOf(typeof(Curseur)) }; GetCursorInfo(ref c); return "curseur " + (c.etat == 1 ? "visible" : "caché (" + c.etat + ")") + " en " + c.x + ", " + c.y; }
   Mire(Rectangle r) {
     FormBorderStyle = FormBorderStyle.None; StartPosition = FormStartPosition.Manual; Bounds = r; DoubleBuffered = true; ShowInTaskbar = false; TopMost = true;
-    var t = new Timer { Interval = 15 }; t.Tick += (s, e) => { n++; Cursor.Position = new Point(r.Left + r.Width * 9 / 16, r.Top + r.Height / 2); Invalidate(new Rectangle(0, Height * 3 / 4, Width, Height / 4)); }; t.Start();
+    var t = new Timer { Interval = 15 }; t.Tick += (s, e) => { n++; Cursor.Position = new Point(r.Left + r.Width * 9 / 16, r.Top + r.Height / 2); mouse_event(1, n % 2 == 0 ? 1 : -1, 0, 0, UIntPtr.Zero); Invalidate(new Rectangle(0, Height * 3 / 4, Width, Height / 4)); }; t.Start();
   }
   protected override void OnPaint(PaintEventArgs e) {
     for (int i = 0; i < 8; i++) using (var b = new SolidBrush(Bandes[i])) e.Graphics.FillRectangle(b, Width * i / 8, 0, Width / 8 + 1, Height * 3 / 4);
