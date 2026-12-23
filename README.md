@@ -6,6 +6,17 @@ La même application tourne sur les deux PC :
 - **Ordinateur principal** : gagne un écran virtuel, capture son image, la compresse et l'envoie.
 - **Deuxième écran** : la reçoit et l'affiche en plein écran.
 
+## Première fois
+
+1. Fermez SpaceDesk sur les deux PC.
+2. Sur les deux PC, téléchargez `Echo.exe` depuis la page [Releases](https://github.com/hidzaoihgfr/echo/releases) et ouvrez-le. Si Windows affiche « Windows a protégé votre ordinateur » : « Informations complémentaires », puis « Exécuter quand même ».
+3. Sur le PC fixe : « Ordinateur principal », puis « Installer ». Acceptez les demandes de Windows.
+4. Sur le portable : « Deuxième écran ». Acceptez l'autorisation pour le réseau.
+5. Sur le PC fixe : « Connecter », puis tapez le code affiché sur le portable.
+
+Le portable devient un écran de plus : on y glisse ses fenêtres. Sur le portable, **I** montre les mesures et **Échap** arrête.
+Sa place à gauche ou à droite se règle dans Windows : Paramètres, Système, Écran.
+
 ## Comment ça marche
 
 | Étape | Fichier | |
