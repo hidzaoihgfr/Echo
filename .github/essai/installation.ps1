@@ -94,7 +94,7 @@ $annonce = "$pwd\essai\annonce"; New-Item -ItemType Directory -Force $annonce | 
 function annoncer($version) {
   [IO.File]::WriteAllBytes("$annonce\Echo.exe", [IO.File]::ReadAllBytes($place) + [Text.Encoding]::ASCII.GetBytes("version $version"))
   $h = (Get-FileHash "$annonce\Echo.exe").Hash
-  @{ version = $version; url = "https://github.com/hidzaoihgfr/echo/releases/download/v$version/Echo.exe"; sha256 = $h } | ConvertTo-Json | Set-Content "$annonce\version.json" -Encoding utf8NoBOM
+  @{ version = $version; url = "https://github.com/hidzaoihgfr/echo-ecran/releases/download/v$version/Echo.exe"; sha256 = $h } | ConvertTo-Json | Set-Content "$annonce\version.json" -Encoding utf8NoBOM
   $h
 }
 function empreinte { (Get-FileHash $place -ErrorAction SilentlyContinue).Hash }

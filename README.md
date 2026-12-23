@@ -8,8 +8,8 @@ La même application tourne sur les deux PC :
 
 ## Première fois
 
-1. Fermez SpaceDesk sur les deux PC.
-2. Sur les deux PC, téléchargez `Echo.exe` depuis la page [Releases](https://github.com/hidzaoihgfr/echo/releases) et ouvrez-le. Si Windows affiche « Windows a protégé votre ordinateur » : « Informations complémentaires », puis « Exécuter quand même ». Écho s'installe tout seul.
+1. Fermez tout autre logiciel de deuxième écran (SpaceDesk…) sur les deux PC.
+2. Sur les deux PC, téléchargez `Echo.exe` depuis la [dernière version](https://github.com/hidzaoihgfr/echo-ecran/releases/latest) et ouvrez-le. Si Windows affiche « Windows a protégé votre ordinateur » : « Informations complémentaires », puis « Exécuter quand même ». Écho s'installe tout seul.
 3. Sur le PC fixe : « Ordinateur principal », puis « Installer ». Acceptez les demandes de Windows.
 4. Sur le portable : « Deuxième écran ». Acceptez l'autorisation pour le réseau.
 5. Sur le PC fixe : « Connecter », puis tapez le code affiché sur le portable.
@@ -47,7 +47,7 @@ Port 47800, en UDP (découverte) et en TCP (image). Seul le portable doit autori
 ## Essais
 
 - `cargo test` : liaison, code, découverte, adaptation au réseau. Fonctionne aussi sous Linux.
-- `.github/workflows/essai.yml` : sur un vrai Windows, installe le pilote, fait discuter deux Écho, coupe le réseau, contrôle les couleurs de l'image reçue, puis installe, met à jour et retire Écho. Un envoi nommé « Publier… » met la version en ligne. La compression NVIDIA ne peut pas y être essayée : ces machines n'ont pas de carte graphique.
+- `.github/workflows/essai.yml` : sur un vrai Windows, installe le pilote, fait discuter deux Écho, coupe le réseau, contrôle les couleurs de l'image reçue, puis installe, met à jour et retire Écho. Un envoi nommé « Publier… » met la version en ligne, et les Écho installés la prennent ; les autres déposent seulement une version d'essai. La compression NVIDIA ne peut pas y être essayée : ces machines n'ont pas de carte graphique.
 
 ## Crédits
 

@@ -5,7 +5,7 @@ use parking_lot::Mutex;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
-const FEED: &str = "https://github.com/hidzaoihgfr/echo/releases/latest/download/version.json";
+const FEED: &str = "https://github.com/hidzaoihgfr/echo-ecran/releases/latest/download/version.json";
 
 #[derive(Deserialize, Clone, Debug, PartialEq)]
 pub struct Latest {
@@ -38,7 +38,7 @@ fn read(feed: &[u8], mine: &str) -> Result<Option<Latest>> {
         return Ok(None);
     }
     // Seulement depuis les pages d'Écho : une annonce trafiquée ne peut pas envoyer ailleurs.
-    if !l.url.starts_with("https://github.com/hidzaoihgfr/echo/releases/download/") || l.sha256.len() != 64 {
+    if !l.url.starts_with("https://github.com/hidzaoihgfr/echo-ecran/releases/download/") || l.sha256.len() != 64 {
         bail!("annonce inattendue : {}", l.url);
     }
     Ok(Some(l))
@@ -260,11 +260,11 @@ mod tests {
     fn trusts_only_its_own_page() {
         let sum = hex::encode(Sha256::digest(b"MZ programme"));
         let feed = |v: &str, url: &str| format!(r#"{{"version":"{v}","url":"{url}","sha256":"{sum}"}}"#).into_bytes();
-        let ours = "https://github.com/hidzaoihgfr/echo/releases/download/v0.3.0/Echo.exe";
+        let ours = "https://github.com/hidzaoihgfr/echo-ecran/releases/download/v0.3.0/Echo.exe";
         assert_eq!(read(&feed("0.2.0", ours), "0.2.0").unwrap(), None);
         let l = read(&feed("0.3.0", ours), "0.2.0").unwrap().unwrap();
         assert!(check(b"MZ programme", &l).is_ok() && check(b"MZ autre", &l).is_err());
-        for bad in ["http://github.com/hidzaoihgfr/echo/releases/download/v0.3.0/Echo.exe", "https://exemple.fr/Echo.exe"] {
+        for bad in ["http://github.com/hidzaoihgfr/echo-ecran/releases/download/v0.3.0/Echo.exe", "https://exemple.fr/Echo.exe"] {
             assert!(read(&feed("0.3.0", bad), "0.2.0").is_err());
         }
         assert!(read(b"<html>", "0.2.0").is_err());
