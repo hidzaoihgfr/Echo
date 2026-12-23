@@ -182,6 +182,8 @@ pub struct Window {
     started: Instant,
     /// Images données à la suite sans rien obtenir du décompresseur.
     fruitless: u32,
+    /// Message affiché à la place des mesures.
+    said: bool,
 }
 
 /// Sans une seule image après autant d'essais, la carte graphique n'y arrivera pas.
@@ -234,7 +236,7 @@ impl Window {
             SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
             let bell = Arc::new(Event(CreateEventW(None, false, false, None)?.0 as isize));
             crate::journal!("fenêtre ouverte, {} × {}, {} (vidéo par la carte : {video})", area.right - area.left, area.bottom - area.top, gpu.name);
-            Ok(Window { hwnd, signals, bell, gpu, video, painter, swap, panel, decoder: None, shown: None, picture: (0, 0), started: Instant::now(), fruitless: 0 })
+            Ok(Window { hwnd, signals, bell, gpu, video, painter, swap, panel, decoder: None, shown: None, picture: (0, 0), started: Instant::now(), fruitless: 0, said: false })
         }
     }
 
@@ -339,7 +341,7 @@ impl View for Window {
             }
         }
         // Les mesures se montrent au début, quand la souris bouge, ou en permanence avec la touche I.
-        let on = self.signals.pinned.get() || self.signals.recent() || self.started.elapsed() < Duration::from_secs(12);
+        let on = self.said || self.signals.pinned.get() || self.signals.recent() || self.started.elapsed() < Duration::from_secs(12);
         self.panel.show(on);
         if self.signals.stale.get() {
             if let Err(e) = self.paint() {
@@ -402,6 +404,11 @@ impl View for Window {
         r.map(|_| None)
     }
 
+    fn say(&mut self, text: Option<&str>) {
+        self.said = text.is_some();
+        self.panel.write(&text.map(|t| format!("{t}\nÉchap : arrêter")).unwrap_or_default());
+    }
+
     fn stats(&mut self, s: &Stats) {
         let ms = |v: Option<f32>| v.map(|v| format!("{v:.0} ms")).unwrap_or_else(|| "—".into());
         self.panel.write(&format!(
@@ -413,6 +420,8 @@ impl View for Window {
 
 impl Drop for Window {
     fn drop(&mut self) {
+        #[cfg(feature = "essai")]
+        crate::essai::keep_photo(self.photo());
         unsafe {
             SetThreadExecutionState(ES_CONTINUOUS);
             SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);

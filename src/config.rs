@@ -31,6 +31,14 @@ pub struct Config {
     known: Vec<Known>,
     /// Place de l'écran virtuel à côté des autres, si l'utilisateur l'a déplacé.
     pub place: Option<(i32, i32)>,
+    /// Ne jamais se connecter sans un clic.
+    pub manual: bool,
+    /// L'utilisateur sait qu'Écho reste ouvert près de l'horloge.
+    pub told: bool,
+    /// Dernière version dont les nouveautés ont été lues.
+    pub news: String,
+    /// Dernière version mise en place toute seule : jamais deux fois la même, même si elle s'annonce mal.
+    pub updated: String,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -55,11 +63,12 @@ impl Config {
         Self::from(folder().join("reglages.json"))
     }
 
-    fn from(path: PathBuf) -> Config {
+    pub fn from(path: PathBuf) -> Config {
         let mut c: Config = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         c.path = path;
         if c.id.len() != 32 {
-            c.id = hex::encode(random::<16>());
+            // Première ouverture : rien n'est nouveau pour quelqu'un qui découvre Écho.
+            (c.id, c.news) = (hex::encode(random::<16>()), env!("CARGO_PKG_VERSION").into());
             c.save();
         }
         c
@@ -83,6 +92,15 @@ impl Config {
     pub fn secret(&self, id: &str) -> Option<Secret> {
         let k = self.known.iter().find(|k| k.id == id)?;
         protect::open(&hex::decode(&k.secret).ok()?)?.try_into().ok()
+    }
+
+    /// Une première liaison a déjà eu lieu.
+    pub fn paired(&self) -> bool {
+        !self.known.is_empty()
+    }
+
+    pub fn knows(&self, id: &str) -> bool {
+        self.known.iter().any(|k| k.id == id)
     }
 
     /// PC connu joint la dernière fois à cette adresse.

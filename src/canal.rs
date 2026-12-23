@@ -194,9 +194,9 @@ pub fn call(mut s: TcpStream, me: &Peer, secret: Option<Secret>, ask_code: impl 
     Ok((link, peer, Some(k)))
 }
 
-/// Côté deuxième écran. `known` : secret gardé pour ce PC, s'il y en a un.
+/// Côté deuxième écran. `busy` : ce PC doit-il attendre ? `known` : secret gardé pour lui, s'il y en a un.
 /// `show_code` : affiche le code à taper sur l'autre PC.
-pub fn answer(mut s: TcpStream, me: &Peer, busy: bool, known: impl FnOnce(&str) -> Option<Secret>, show_code: impl FnOnce(&Peer, &str)) -> Result<(Link, Peer, Option<Secret>)> {
+pub fn answer(mut s: TcpStream, me: &Peer, busy: impl FnOnce(&str) -> bool, known: impl FnOnce(&str) -> Option<Secret>, show_code: impl FnOnce(&Peer, &str)) -> Result<(Link, Peer, Option<Secret>)> {
     s.set_nodelay(true)?;
     s.set_read_timeout(Some(STEP))?;
     let h: Hello = take_json(&mut s)?;
@@ -204,7 +204,7 @@ pub fn answer(mut s: TcpStream, me: &Peer, busy: bool, known: impl FnOnce(&str) 
     let secret = if h.pair { None } else { known(&peer.id) };
     let why = if h.v != VERSION {
         "version"
-    } else if busy {
+    } else if busy(&peer.id) {
         "occupe"
     } else if !h.pair && secret.is_none() {
         "inconnu"
@@ -379,7 +379,7 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let at = l.local_addr().unwrap();
         let (tx, rx) = mpsc::channel();
-        let server = thread::spawn(move || answer(l.accept().unwrap().0, &peer("b"), busy, |id| secrets.1.filter(|_| id == "a"), move |_, code| tx.send(code.to_string()).unwrap()));
+        let server = thread::spawn(move || answer(l.accept().unwrap().0, &peer("b"), move |_| busy, |id| secrets.1.filter(|_| id == "a"), move |_, code| tx.send(code.to_string()).unwrap()));
         let client = call(TcpStream::connect(at).unwrap(), &peer("a"), secrets.0, |_| typed(rx.recv().unwrap()));
         (client, server.join().unwrap())
     }

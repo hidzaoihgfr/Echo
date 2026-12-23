@@ -9,13 +9,20 @@ La même application tourne sur les deux PC :
 ## Première fois
 
 1. Fermez SpaceDesk sur les deux PC.
-2. Sur les deux PC, téléchargez `Echo.exe` depuis la page [Releases](https://github.com/hidzaoihgfr/echo/releases) et ouvrez-le. Si Windows affiche « Windows a protégé votre ordinateur » : « Informations complémentaires », puis « Exécuter quand même ».
+2. Sur les deux PC, téléchargez `Echo.exe` depuis la page [Releases](https://github.com/hidzaoihgfr/echo/releases) et ouvrez-le. Si Windows affiche « Windows a protégé votre ordinateur » : « Informations complémentaires », puis « Exécuter quand même ». Écho s'installe tout seul.
 3. Sur le PC fixe : « Ordinateur principal », puis « Installer ». Acceptez les demandes de Windows.
 4. Sur le portable : « Deuxième écran ». Acceptez l'autorisation pour le réseau.
 5. Sur le PC fixe : « Connecter », puis tapez le code affiché sur le portable.
 
 Le portable devient un écran de plus : on y glisse ses fenêtres. Sur le portable, **I** montre les mesures et **Échap** arrête.
 Sa place à gauche ou à droite se règle dans Windows : Paramètres, Système, Écran.
+
+## Ensuite
+
+- Écho démarre avec Windows et attend près de l'horloge. Dès que le portable est là, il redevient un écran.
+- Après **Échap** ou « Arrêter », plus rien d'automatique tant qu'on n'a pas repris, ou que le portable n'est pas revenu.
+- Si le réseau lâche moins de 25 secondes, l'écran virtuel reste en place et l'image reprend.
+- Pour retirer Écho : Paramètres de Windows, Applications installées. Le pilote d'écran virtuel part avec lui.
 
 ## Comment ça marche
 
@@ -25,6 +32,9 @@ Sa place à gauche ou à droite se règle dans Windows : Paramètres, Système, 
 | Capture | `src/win/capture.rs` | Desktop Duplication : une image seulement quand l'écran change. |
 | Compression | `src/win/nvenc/` | H.264 par la puce vidéo NVIDIA, séparée de celle des jeux. Secours : compresseur de Windows, par le processeur (`src/win/soft.rs`). |
 | Liaison | `src/canal.rs`, `src/decouverte.rs` | Découverte sur le réseau, puis TCP chiffré (Noise). Première fois : code à six chiffres (SPAKE2), un seul essai par code. |
+| Moteur | `src/moteur.rs`, `src/app.rs` | Ce qui tourne sans fenêtre : recherche, connexion automatique, reprise après une coupure. |
+| Installation | `src/win/depot.rs`, `src/win/zone.rs` | Copie dans `%LOCALAPPDATA%\Programs\Echo`, raccourci, démarrage avec Windows, icône près de l'horloge, un seul Écho à la fois. |
+| Mises à jour | `src/maj.rs` | Lit `version.json` sur la page des versions, vérifie l'empreinte du programme, le remplace hors séance. |
 | Séance | `src/seance.rs` | Trois images en vol au plus : si le réseau ralentit, l'écran est recapturé plus tard au lieu d'accumuler du retard, et le débit s'adapte. |
 | Affichage | `src/win/view.rs`, `src/win/decode.rs` | Décompression par la carte graphique du portable, affichage sans file d'attente. |
 
@@ -37,6 +47,6 @@ Port 47800, en UDP (découverte) et en TCP (image). Seul le portable doit autori
 ## Essais
 
 - `cargo test` : liaison, code, découverte, adaptation au réseau. Fonctionne aussi sous Linux.
-- `.github/workflows/essai.yml` : sur un vrai Windows, installe le pilote, fait discuter deux Écho et contrôle les couleurs de l'image reçue. La compression NVIDIA ne peut pas y être essayée : ces machines n'ont pas de carte graphique.
+- `.github/workflows/essai.yml` : sur un vrai Windows, installe le pilote, fait discuter deux Écho, coupe le réseau, contrôle les couleurs de l'image reçue, puis installe, met à jour et retire Écho. Un envoi nommé « Publier… » met la version en ligne. La compression NVIDIA ne peut pas y être essayée : ces machines n'ont pas de carte graphique.
 
 `src/win/nvenc/sys.rs` est généré depuis `nvEncodeAPI.h` (Video Codec SDK 12.1, licence MIT, pilote NVIDIA 531 ou plus récent).

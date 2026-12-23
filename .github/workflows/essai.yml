@@ -13,7 +13,7 @@ concurrency:
 jobs:
   essai:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -56,6 +56,9 @@ jobs:
       - name: Deux Écho
         shell: pwsh
         run: .github\essai\essai.ps1
+      - name: Installation, icône, mise à jour, retrait
+        shell: pwsh
+        run: .github\essai\installation.ps1
       - name: Journaux
         if: always()
         shell: pwsh
@@ -73,7 +76,7 @@ jobs:
           New-Item -ItemType Directory -Force sortie | Out-Null
           Copy-Item target\release\echo.exe sortie\Echo.exe
           "taille : $([Math]::Round((Get-Item sortie\Echo.exe).Length / 1MB, 1)) Mo"
-      # Page « Releases » de ce dépôt privé : les deux PC peuvent y prendre le fichier.
+      # Page « Releases » : les deux PC peuvent y prendre le fichier.
       - name: Mettre à disposition
         shell: pwsh
         env:
@@ -81,4 +84,16 @@ jobs:
         run: |
           gh release delete prototype --cleanup-tag --yes 2>&1 | Out-Null
           gh release create prototype sortie\Echo.exe --target $env:GITHUB_SHA --prerelease --title "Écho, prototype" --notes "Le même fichier pour les deux PC. Construit et essayé automatiquement."
+          exit $LASTEXITCODE
+      # Une version que les Écho installés iront chercher : seulement quand l'envoi s'appelle « Publier… ».
+      - name: Publier
+        if: startsWith(github.event.head_commit.message, 'Publier')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Select-String '^version = "(.+)"' Cargo.toml).Matches[0].Groups[1].Value
+          $points = ((Get-Content NOUVEAUTES.md -Raw -Encoding UTF8) -split '(?m)^## ' | Where-Object { $_.StartsWith("$v | ") } | Select-Object -First 1) -split "`r?`n" | Where-Object { $_.StartsWith("- ") }
+          @{ version = $v; url = "https://github.com/${{ github.repository }}/releases/download/v$v/Echo.exe"; sha256 = (Get-FileHash sortie\Echo.exe).Hash.ToLower() } | ConvertTo-Json | Set-Content sortie\version.json -Encoding utf8NoBOM
+          gh release create "v$v" sortie\Echo.exe sortie\version.json --target $env:GITHUB_SHA --title "Écho $v" --notes ($points -join "`n")
           exit $LASTEXITCODE

@@ -3,11 +3,15 @@
 //!   echo --essai-ecran <secondes>             deuxième écran, dans une petite fenêtre
 //!   echo --essai-principal <secondes>         ordinateur principal, qui appelle cette machine
 //!
+//! ECHO_COUPURE=<s> : le réseau lâche à cette seconde, pendant trois secondes. L'écran virtuel et la fenêtre doivent rester.
 //! Le code passe par le fichier ECHO_CODE ; la dernière image de chaque séance est écrite dans le dossier ECHO_PHOTOS.
 //! Le deuxième écran s'arrête après ECHO_SEANCES séances.
 use crate::app::{Call, Host, Phase, Shared};
 use crate::config::Config;
-use std::net::Ipv4Addr;
+use crate::decouverte::PORT;
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn file(name: &str) -> std::path::PathBuf {
@@ -17,7 +21,11 @@ fn file(name: &str) -> std::path::PathBuf {
 pub fn run(task: &str, seconds: u64) -> i32 {
     crate::journal::open(file("ECHO_REGLAGES"));
     crate::win::init_process();
-    let shared = Shared::new(Config::load());
+    let cut = std::env::var("ECHO_COUPURE").ok().and_then(|s| s.parse().ok()).filter(|_| task != "--essai-ecran");
+    if let Some(at) = cut {
+        cable(Duration::from_secs(at));
+    }
+    let shared = Shared::new(Config::load(), Box::new(crate::systeme::Pc { full: false }), if cut.is_some() { PORT + 1 } else { PORT });
     let until = Instant::now() + Duration::from_secs(seconds);
     let r = if task == "--essai-ecran" { screen(shared, until) } else { main(shared, until) };
     match r {
@@ -29,9 +37,41 @@ pub fn run(task: &str, seconds: u64) -> i32 {
     }
 }
 
-fn screen(shared: std::sync::Arc<Shared>, until: Instant) -> Result<(), String> {
-    let want = crate::seance::Screen { w: 1920, h: 1080 };
-    let host = Host::start(shared.clone(), want, false).map_err(|e| format!("{e:#}"))?;
+/// Relais vers le deuxième écran, qui lâche comme un mauvais Wi-Fi.
+fn cable(at: Duration) {
+    let l = TcpListener::bind((Ipv4Addr::LOCALHOST, PORT + 1)).expect("relais");
+    let (cut, socks) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Vec::<TcpStream>::new())));
+    let (c, s) = (cut.clone(), socks.clone());
+    std::thread::spawn(move || {
+        for a in l.incoming().flatten() {
+            if c.load(Ordering::SeqCst) {
+                continue;
+            }
+            let Ok(b) = TcpStream::connect((Ipv4Addr::LOCALHOST, PORT)) else { continue };
+            let _ = (a.set_nodelay(true), b.set_nodelay(true));
+            let two = |x: &TcpStream| x.try_clone().expect("relais");
+            s.lock().unwrap().extend([two(&a), two(&b)]);
+            for (mut x, mut y) in [(two(&a), two(&b)), (b, a)] {
+                std::thread::spawn(move || {
+                    let _ = std::io::copy(&mut x, &mut y);
+                    let _ = y.shutdown(Shutdown::Both);
+                });
+            }
+        }
+    });
+    std::thread::spawn(move || {
+        std::thread::sleep(at);
+        cut.store(true, Ordering::SeqCst);
+        socks.lock().unwrap().drain(..).for_each(|s| drop(s.shutdown(Shutdown::Both)));
+        println!("coupure");
+        std::thread::sleep(Duration::from_secs(3));
+        println!("pendant la coupure : {:?}", crate::win::display::find());
+        cut.store(false, Ordering::SeqCst);
+    });
+}
+
+fn screen(shared: Arc<Shared>, until: Instant) -> Result<(), String> {
+    let host = Host::start(shared.clone()).map_err(|e| format!("{e:#}"))?;
     println!("en attente");
     let wanted: u32 = std::env::var("ECHO_SEANCES").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
     let (mut done, mut live, mut last) = (0, false, Default::default());
@@ -66,12 +106,17 @@ fn screen(shared: std::sync::Arc<Shared>, until: Instant) -> Result<(), String> 
     if done == wanted { Ok(()) } else { Err(format!("{done} séance(s) sur {wanted}. {}", shared.note.lock().clone().unwrap_or_default())) }
 }
 
-fn main(shared: std::sync::Arc<Shared>, until: Instant) -> Result<(), String> {
-    let call = Call::start(shared.clone(), Ipv4Addr::LOCALHOST.into(), std::env::var("ECHO_ID").ok(), "essai".into());
-    let mut live = false;
+fn main(shared: Arc<Shared>, until: Instant) -> Result<(), String> {
+    let call = Call::start(shared.clone(), Ipv4Addr::LOCALHOST.into(), std::env::var("ECHO_ID").ok(), "essai".into(), Box::new(|| None), false);
+    let (mut live, mut last) = (false, Phase::Idle);
     while Instant::now() < until && !call.done() {
         std::thread::sleep(Duration::from_millis(100));
-        match shared.phase() {
+        let now = shared.phase();
+        if now != last {
+            println!("{now:?}");
+            last = now.clone();
+        }
+        match now {
             Phase::Typing(_) => {
                 if let Ok(c) = std::fs::read_to_string(file("ECHO_CODE")) {
                     let _ = std::fs::remove_file(file("ECHO_CODE"));
@@ -95,11 +140,11 @@ fn main(shared: std::sync::Arc<Shared>, until: Instant) -> Result<(), String> {
 }
 
 /// Écrit l'image affichée dans un fichier BMP, lisible partout sans bibliothèque.
-pub fn keep_photo(view: &crate::win::view::Window) {
+pub fn keep_photo(photo: anyhow::Result<(u32, u32, Vec<u8>)>) {
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let Some(p) = std::env::var_os("ECHO_PHOTOS") else { return };
     let p = std::path::PathBuf::from(p).join(format!("photo{}.bmp", COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-    match view.photo() {
+    match photo {
         Ok((w, h, px)) => {
             let mut b = Vec::with_capacity(54 + px.len());
             b.extend_from_slice(b"BM");

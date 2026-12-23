@@ -59,21 +59,37 @@ pub struct Stats {
 
 /// Arrête la séance depuis un autre endroit du programme.
 #[derive(Clone, Default)]
-pub struct Stop(Arc<AtomicBool>);
+pub struct Stop {
+    own: Arc<AtomicBool>,
+    above: Option<Arc<AtomicBool>>,
+}
 impl Stop {
     pub fn now(&self) {
-        self.0.store(true, Ordering::Relaxed);
+        self.own.store(true, Ordering::Relaxed);
     }
     pub fn asked(&self) -> bool {
-        self.0.load(Ordering::Relaxed)
+        self.own.load(Ordering::Relaxed) || self.above.as_ref().map(|a| a.load(Ordering::Relaxed)).unwrap_or(false)
+    }
+    /// Pour une seule liaison : arrêter l'ensemble l'arrête, mais pas l'inverse.
+    pub fn child(&self) -> Stop {
+        Stop { own: Default::default(), above: Some(self.own.clone()) }
     }
 }
 
+/// Qui a mis fin à la séance.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum End {
+    /// Ce PC : fenêtre fermée, ou arrêt demandé.
+    Here,
+    /// L'autre PC a dit au revoir.
+    There,
+}
+
 /// Fin de la lecture. Une coupure qui suit notre propre au revoir n'est pas une erreur.
-fn ended(r: Result<()>, stop: &Stop) -> Result<()> {
+fn ended(r: Result<()>, stop: &Stop) -> Result<End> {
     let ours = stop.asked();
     stop.now();
-    if ours { Ok(()) } else { r }
+    if ours { Ok(End::Here) } else { r.map(|_| End::There) }
 }
 
 // ---------------- Ordinateur principal ----------------
@@ -104,15 +120,27 @@ struct Arrivals {
     seq: u32,
 }
 
-/// Envoie l'écran jusqu'à la fin de la séance.
-pub fn send(link: Link, open: impl FnOnce(Screen) -> Result<Box<dyn Source>>, live: Arc<Mutex<Stats>>, stop: Stop) -> Result<()> {
+/// Écran virtuel gardé d'une liaison à l'autre : une coupure du Wi-Fi ne renvoie pas les fenêtres sur l'autre écran.
+#[derive(Default)]
+pub struct Kept(Option<(Screen, Box<dyn Source>)>);
+
+/// Envoie l'écran jusqu'à la fin de la séance. L'écran virtuel reste dans `kept`.
+pub fn send(link: Link, kept: &mut Kept, open: impl FnOnce(Screen) -> Result<Box<dyn Source>>, live: Arc<Mutex<Stats>>, stop: Stop) -> Result<End> {
     let Link { mut reader, writer } = link;
     reader.set_timeout(Some(SILENCE))?;
     let (kind, body) = reader.next()?;
     if kind != Kind::Screen {
         bail!("Le deuxième écran n'a pas donné sa taille.");
     }
-    let mut source = open(serde_json::from_slice(&body)?)?;
+    let want: Screen = serde_json::from_slice(&body)?;
+    if kept.0.as_ref().map(|(s, _)| *s == want).unwrap_or(false) {
+        kept.0.as_mut().unwrap().1.set_rate(START_RATE);
+    } else {
+        // L'ancien écran est retiré avant d'en ouvrir un autre.
+        kept.0 = None;
+        kept.0 = Some((want, open(want)?));
+    }
+    let source = &mut *kept.0.as_mut().unwrap().1;
     let writer = Arc::new(Mutex::new(writer));
     writer.lock().json(Kind::Start, &source.start())?;
 
@@ -125,11 +153,10 @@ pub fn send(link: Link, open: impl FnOnce(Screen) -> Result<Box<dyn Source>>, li
         r
     });
 
-    let r = pump(&mut *source, &writer, &complete, &arrived, &stop);
+    let r = pump(source, &writer, &complete, &arrived, &stop);
     stop.now();
     writer.lock().goodbye();
-    let heard = ears.join().unwrap_or(Ok(()));
-    drop(source);
+    let heard = ears.join().unwrap_or(Ok(End::Here));
     // La raison de la coupure est chez celui qui l'a vue en premier.
     r.and(heard)
 }
@@ -244,6 +271,8 @@ pub trait View {
     fn start(&mut self, s: &Start) -> Result<()>;
     /// Qui décompresse, pour les mesures.
     fn decoder(&self) -> String;
+    /// Message par-dessus la dernière image (liaison coupée…). `None` : tout va bien.
+    fn say(&mut self, text: Option<&str>);
     /// Décompresse, et affiche si `visible`. Renvoie l'âge de l'image affichée, en images : 0 si c'est bien celle-ci,
     /// 1 si le décompresseur en retient une… `None` si rien n'a été affiché.
     fn show(&mut self, data: &[u8], visible: bool) -> Result<Option<usize>>;
@@ -264,7 +293,7 @@ struct Inbox {
 }
 
 /// Affiche l'écran de l'autre PC jusqu'à la fin de la séance.
-pub fn receive(link: Link, screen: Screen, view: &mut dyn View, live: Arc<Mutex<Stats>>, stop: Stop) -> Result<()> {
+pub fn receive(link: Link, screen: Screen, view: &mut dyn View, live: Arc<Mutex<Stats>>, stop: Stop) -> Result<End> {
     let Link { reader, mut writer } = link;
     reader.set_timeout(Some(SILENCE))?;
     writer.json(Kind::Screen, &screen)?;
@@ -280,7 +309,7 @@ pub fn receive(link: Link, screen: Screen, view: &mut dyn View, live: Arc<Mutex<
     let r = display(view, &writer, &inbox, &live, &stop);
     stop.now();
     writer.lock().goodbye();
-    let heard = ears.join().unwrap_or(Ok(()));
+    let heard = ears.join().unwrap_or(Ok(End::Here));
     r.and(heard)
 }
 
@@ -388,10 +417,18 @@ fn display(view: &mut dyn View, writer: &Mutex<Writer>, inbox: &Mutex<Inbox>, li
     Ok(())
 }
 
+fn io_kind(e: &anyhow::Error) -> Option<std::io::ErrorKind> {
+    e.chain().find_map(|c| c.downcast_ref::<std::io::Error>()).map(|e| e.kind())
+}
+
+/// Le réseau a lâché, et rien d'autre : il peut revenir.
+pub fn is_cut(e: &anyhow::Error) -> bool {
+    io_kind(e).is_some()
+}
+
 /// Message clair pour l'utilisateur quand une séance s'arrête toute seule.
 pub fn explain(e: &anyhow::Error) -> String {
-    let io = e.chain().find_map(|c| c.downcast_ref::<std::io::Error>());
-    match io.map(|e| e.kind()) {
+    match io_kind(e) {
         Some(std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => "L'autre PC ne répond plus.".into(),
         Some(std::io::ErrorKind::UnexpectedEof | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::BrokenPipe) => "La liaison avec l'autre PC a été coupée.".into(),
         Some(std::io::ErrorKind::ConnectionRefused) => "Écho n'est pas ouvert sur l'autre PC, ou n'y attend pas de liaison.".into(),
@@ -475,6 +512,7 @@ mod tests {
         fn decoder(&self) -> String {
             "faux".into()
         }
+        fn say(&mut self, _: Option<&str>) {}
         fn show(&mut self, data: &[u8], visible: bool) -> Result<Option<usize>> {
             std::thread::sleep(self.slow);
             self.seen.push(u32::from_le_bytes(data[..4].try_into().unwrap()));
@@ -492,7 +530,7 @@ mod tests {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let at = l.local_addr().unwrap();
         let p = |id: &str| Peer { id: id.into(), name: id.into() };
-        let s = std::thread::spawn(move || answer(l.accept().unwrap().0, &p("b"), false, |_| Some([9; 32]), |_, _| {}).unwrap().0);
+        let s = std::thread::spawn(move || answer(l.accept().unwrap().0, &p("b"), |_| false, |_| Some([9; 32]), |_, _| {}).unwrap().0);
         let c = call(TcpStream::connect(at).unwrap(), &p("a"), Some([9; 32]), |_| None).unwrap().0;
         (c, s.join().unwrap())
     }
@@ -504,14 +542,14 @@ mod tests {
         let fake = Fake { n: 0, rates: rates.clone(), whole: whole.clone(), size: 60_000 };
         let l = live.clone();
         let main = std::thread::spawn(move || {
-            send(c, |s| {
+            send(c, &mut Kept::default(), |s| {
                 assert_eq!(s, Screen { w: 1920, h: 1200 });
                 Ok(Box::new(fake))
             }, l, Stop::default())
         });
         let mut eyes = Eyes { bell: Default::default(), starts: vec![], seen: vec![], slow: Duration::ZERO, until: Instant::now() + Duration::from_millis(2600), broken: true, last: Stats::default() };
-        receive(s, Screen { w: 1920, h: 1200 }, &mut eyes, Default::default(), Stop::default()).unwrap();
-        main.join().unwrap().unwrap();
+        assert_eq!(receive(s, Screen { w: 1920, h: 1200 }, &mut eyes, Default::default(), Stop::default()).unwrap(), End::Here);
+        assert_eq!(main.join().unwrap().unwrap(), End::There);
         assert_eq!(eyes.starts, [1080, 1200]);
         // Aucune image perdue ni dans le désordre : la numéro 40 était le changement de taille.
         assert!(eyes.seen.windows(2).all(|w| w[1] == w[0] + 1 || (w[0], w[1]) == (39, 41)), "{:?}", eyes.seen);
@@ -527,7 +565,7 @@ mod tests {
     fn a_slow_screen_never_piles_up_delay() {
         let (c, s) = links();
         let fake = Fake { n: 41, rates: Default::default(), whole: Default::default(), size: 2_000_000 };
-        let main = std::thread::spawn(move || send(c, |_| Ok(Box::new(fake)), Default::default(), Stop::default()));
+        let main = std::thread::spawn(move || send(c, &mut Kept::default(), |_| Ok(Box::new(fake)), Default::default(), Stop::default()));
         // Chaque image demande 40 ms ici alors qu'il en naît une toutes les 10 ms.
         let mut eyes = Eyes { bell: Default::default(), starts: vec![], seen: vec![], slow: Duration::from_millis(40), until: Instant::now() + Duration::from_millis(3200), broken: false, last: Stats::default() };
         receive(s, Screen { w: 1, h: 1 }, &mut eyes, Default::default(), Stop::default()).unwrap();
@@ -597,13 +635,13 @@ mod tests {
             bad_wifi(a, b, 12e6);
         });
         let p = |id: &str| Peer { id: id.into(), name: id.into() };
-        let server = std::thread::spawn(move || answer(l.accept().unwrap().0, &p("b"), false, |_| Some([9; 32]), |_, _| {}).unwrap().0);
+        let server = std::thread::spawn(move || answer(l.accept().unwrap().0, &p("b"), |_| false, |_| Some([9; 32]), |_, _| {}).unwrap().0);
         let c = call(TcpStream::connect(via).unwrap(), &p("a"), Some([9; 32]), |_| None).unwrap().0;
         let s = server.join().unwrap();
 
         let bits = Arc::new(AtomicU32::new(START_RATE));
         let busy = Busy { bits: bits.clone(), next: Instant::now() };
-        let main = std::thread::spawn(move || send(c, |_| Ok(Box::new(busy)), Default::default(), Stop::default()));
+        let main = std::thread::spawn(move || send(c, &mut Kept::default(), |_| Ok(Box::new(busy)), Default::default(), Stop::default()));
         let mut eyes = Eyes { bell: Default::default(), starts: vec![], seen: vec![], slow: Duration::ZERO, until: Instant::now() + Duration::from_millis(9200), broken: false, last: Stats::default() };
         receive(s, Screen { w: 1, h: 1 }, &mut eyes, Default::default(), Stop::default()).unwrap();
         main.join().unwrap().unwrap();
@@ -641,5 +679,6 @@ mod tests {
         let e = anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
         assert_eq!(explain(&e), "La liaison avec l'autre PC a été coupée.");
         assert_eq!(explain(&anyhow!("Voilà")), "Voilà");
+        assert!(is_cut(&e) && is_cut(&e.context("en route")) && !is_cut(&anyhow!("Voilà")));
     }
 }

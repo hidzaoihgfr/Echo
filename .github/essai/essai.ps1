@@ -20,7 +20,8 @@ foreach ($tour in 1, 2) {
   "=== séance $tour"
   $mire = Start-Process "$d\mire.exe" "$($secondes + 20)" -PassThru -NoNewWindow -RedirectStandardOutput "$d\mire$tour.txt"
   # La deuxième fois, les deux PC se connaissent déjà : aucun code.
-  if ($tour -eq 2) { $env:ECHO_ID = (Get-Content "$d\b\reglages.json" | ConvertFrom-Json).id }
+  # Et le réseau lâche trois secondes : l'écran virtuel et la fenêtre doivent rester en place.
+  if ($tour -eq 2) { $env:ECHO_ID = (Get-Content "$d\b\reglages.json" | ConvertFrom-Json).id; $env:ECHO_COUPURE = 11 }
   $principal = lancer "principal$tour" "--essai-principal $secondes" "a"; $null = $principal.Handle
   if (-not $principal.WaitForExit(($secondes + 20) * 1000)) { "ÉCHEC | l'ordinateur principal ne s'arrête pas"; $principal.Kill(); $echecs++ }
   if (-not $mire.HasExited) { $mire.Kill() }
@@ -31,6 +32,10 @@ foreach ($tour in 1, 2) {
 }
 if (-not $ecran.WaitForExit(20000)) { "ÉCHEC | le deuxième écran ne s'arrête pas"; $ecran.Kill(); $echecs++ }
 lire "ecran"
+$jb = Get-Content "$d\b\journal.txt" -Encoding UTF8; $p2 = Get-Content "$d\principal2.txt" -Encoding UTF8
+"fenêtres ouvertes : $(@($jb | Select-String 'fenêtre ouverte').Count), reprises : $(@($jb | Select-String 'liaison reprise').Count)"
+if (@($jb | Select-String 'fenêtre ouverte').Count -ne 2 -or @($jb | Select-String 'liaison reprise').Count -ne 1) { "ÉCHEC | la coupure a refait la fenêtre, ou n'a pas été rattrapée"; $echecs++ }
+if (-not ($p2 | Select-String 'pendant la coupure.*active: true')) { "ÉCHEC | l'écran virtuel a disparu pendant la coupure"; $echecs++ }
 "code de sortie : $($ecran.ExitCode)"
 if ($ecran.ExitCode) { $echecs++ }
 

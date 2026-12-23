@@ -20,6 +20,14 @@ pub struct Card {
     pub name: String,
     pub w: u32,
     pub h: u32,
+    /// Accepte qu'on se connecte sans rien lui demander. Faux après « Échap », jusqu'à ce que l'utilisateur reprenne.
+    #[serde(default = "yes")]
+    pub open: bool,
+}
+
+/// La première version d'Écho ne le disait pas.
+fn yes() -> bool {
+    true
 }
 
 /// S'arrête quand on le lâche.
@@ -31,18 +39,17 @@ impl Drop for Running {
 }
 
 /// Répond aux appels, tant que la valeur renvoyée existe.
-pub fn answer(card: Card, port: u16) -> std::io::Result<Running> {
+pub fn answer(card: impl Fn() -> Card + Send + 'static, port: u16) -> std::io::Result<Running> {
     let s = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port))?;
     s.set_read_timeout(Some(Duration::from_millis(400)))?;
     let stop = Arc::new(AtomicBool::new(false));
     let end = stop.clone();
-    let reply = serde_json::to_vec(&card).unwrap_or_default();
     std::thread::spawn(move || {
         let mut b = [0u8; 64];
         while !end.load(Ordering::Relaxed) {
             match s.recv_from(&mut b) {
                 Ok((n, from)) if &b[..n] == CALL => {
-                    let _ = s.send_to(&reply, from);
+                    let _ = s.send_to(&serde_json::to_vec(&card()).unwrap_or_default(), from);
                 }
                 // Windows signale ainsi qu'une réponse précédente n'a trouvé personne.
                 Err(e) if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => std::thread::sleep(Duration::from_millis(50)),
@@ -141,9 +148,10 @@ mod tests {
 
     #[test]
     fn finds_the_other_pc() {
-        let card = Card { id: "b".into(), name: "Portable".into(), w: 1920, h: 1080 };
+        let card = Card { id: "b".into(), name: "Portable".into(), w: 1920, h: 1080, open: true };
         let port = 47923;
-        let run = answer(card.clone(), port).unwrap();
+        let c = card.clone();
+        let run = answer(move || c.clone(), port).unwrap();
         let s = Search::start(port).unwrap();
         let until = Instant::now() + Duration::from_secs(5);
         while s.found().is_empty() && Instant::now() < until {
@@ -151,5 +159,7 @@ mod tests {
         }
         assert_eq!(s.found().into_iter().map(|f| f.card).collect::<Vec<_>>(), [card]);
         drop(run);
+        // Réponse de la première version.
+        assert!(serde_json::from_str::<Card>(r#"{"id":"b","name":"P","w":1,"h":1}"#).unwrap().open);
     }
 }

@@ -682,7 +682,7 @@ dependencies = [
 
 [[package]]
 name = "echo"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "blake2 0.10.6",
@@ -693,6 +693,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "snow",
  "socket2",
  "spake2",

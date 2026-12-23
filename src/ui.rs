@@ -1,11 +1,16 @@
 //! La fenêtre d'Écho : choisir le rôle de ce PC, trouver l'autre, taper le code, suivre la séance.
-use crate::app::{Call, Host, Phase, Shared};
+use crate::app::{Phase, Shared};
 use crate::canal::tidy_code;
-use crate::config::{pc_name, Config, Role};
-use crate::decouverte::{my_addresses, Search, PORT};
-use crate::seance::Screen;
+use crate::config::{pc_name, Role};
+use crate::decouverte::my_addresses;
+use crate::moteur::Engine;
+use crate::systeme as system;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use crate::Order;
+use parking_lot::Mutex;
+use std::cell::Cell;
 use std::net::IpAddr;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
@@ -27,34 +32,77 @@ enum Driver {
     Working(&'static str, Receiver<Result<(), String>>),
 }
 
-struct App {
+struct App<'a> {
+    engine: Arc<Engine>,
     shared: Arc<Shared>,
-    host: Option<Host>,
-    call: Option<Call>,
-    search: Option<Search>,
     driver: Driver,
     typed: String,
     address: String,
     by_hand: bool,
+    /// Écho démarre avec Windows.
+    starts: bool,
+    orders: &'a Receiver<Order>,
+    /// Ce qui a fermé la fenêtre, si ce n'est pas l'utilisateur.
+    left: &'a Cell<Option<Order>>,
 }
 
-pub fn run() {
-    crate::journal::open(crate::config::folder());
-    crate::journal!("Écho {} ouvert sur {}", env!("CARGO_PKG_VERSION"), pc_name());
-    let shared = Shared::new(Config::load());
-    let viewport = egui::ViewportBuilder::default().with_title("Écho").with_inner_size([480.0, 540.0]).with_min_inner_size([420.0, 480.0]).with_icon(icon());
+/// Fenêtre ouverte, à réveiller quand une demande arrive d'ailleurs.
+static OPEN: Mutex<Option<egui::Context>> = Mutex::new(None);
+
+/// Réveille la fenêtre, si elle est ouverte.
+pub fn wake() {
+    if let Some(c) = &*OPEN.lock() {
+        c.request_repaint();
+    }
+}
+
+pub fn is_open() -> bool {
+    OPEN.lock().is_some()
+}
+
+/// Affiche la fenêtre, jusqu'à ce qu'elle soit fermée. Renvoie la demande qui l'a fermée, s'il y en a une.
+pub fn run(engine: Arc<Engine>, orders: &Receiver<Order>) -> Option<Order> {
+    let left = Cell::new(None);
+    let l = &left;
+    let viewport = egui::ViewportBuilder::default().with_title("Écho").with_inner_size([480.0, 560.0]).with_min_inner_size([420.0, 500.0]).with_icon(icon());
     let options = eframe::NativeOptions { viewport, centered: true, ..Default::default() };
     let r = eframe::run_native(
         "Écho",
         options,
         Box::new(move |cc| {
             style(&cc.egui_ctx);
-            Ok(Box::new(App::new(shared)))
+            *OPEN.lock() = Some(cc.egui_ctx.clone());
+            Ok(Box::new(App::new(engine, orders, l)))
         }),
     );
+    *OPEN.lock() = None;
     if let Err(e) = r {
         crate::journal!("la fenêtre n'a pas pu s'ouvrir : {e}");
     }
+    left.get()
+}
+
+/// Interrupteur, avec son explication.
+fn switch(ui: &mut Ui, on: &mut bool, title: &str, text: &str) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        let (r, resp) = ui.allocate_exact_size(vec2(38.0, 22.0), Sense::click());
+        if resp.clicked() {
+            *on = !*on;
+            changed = true;
+        }
+        let how = ui.ctx().animate_bool(resp.id, *on);
+        ui.painter().rect_filled(r, CornerRadius::same(11), LINE.lerp_to_gamma(ACCENT, how));
+        ui.painter().circle_filled(pos2(egui::lerp(r.left() + 11.0..=r.right() - 11.0, how), r.center().y), 7.5, if *on { BACK } else { SOFT });
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ui.label(RichText::new(title).size(14.5));
+            ui.label(RichText::new(text).color(SOFT).size(12.5));
+        });
+    });
+    changed
 }
 
 /// Icône de la fenêtre : deux écrans, l'un derrière l'autre.
@@ -187,61 +235,31 @@ fn figure(ui: &mut Ui, value: String, unit: &str, label: &str) {
     });
 }
 
-#[cfg(windows)]
-mod system {
-    pub fn ready() -> bool {
-        crate::win::pilote::is_installed()
-    }
-    /// Une séance coupée net (panne de courant…) a pu laisser l'écran virtuel allumé.
-    pub fn tidy() {
-        if let Err(e) = crate::win::display::detach() {
-            crate::journal!("écran virtuel : {e:#}");
-        }
-    }
-    pub fn install() -> anyhow::Result<()> {
-        crate::win::pilote::ask_install()
-    }
-    pub fn remove() -> anyhow::Result<()> {
-        crate::win::pilote::ask_remove()
-    }
-    pub fn screen() -> crate::seance::Screen {
-        crate::win::view::screen()
-    }
-}
-#[cfg(not(windows))]
-mod system {
-    pub fn ready() -> bool {
-        std::env::var_os("ECHO_SANS_PILOTE").is_none()
-    }
-    pub fn tidy() {}
-    pub fn install() -> anyhow::Result<()> {
-        anyhow::bail!("Écho ne fonctionne que sous Windows.")
-    }
-    pub fn remove() -> anyhow::Result<()> {
-        install()
-    }
-    pub fn screen() -> crate::seance::Screen {
-        crate::seance::Screen { w: 1920, h: 1080 }
-    }
-}
-
-impl App {
-    fn new(shared: Arc<Shared>) -> App {
-        let role = shared.config.lock().role;
-        let mut a = App { shared, host: None, call: None, search: None, driver: Driver::Missing, typed: String::new(), address: String::new(), by_hand: false };
-        a.enter(role);
+impl<'a> App<'a> {
+    fn new(engine: Arc<Engine>, orders: &'a Receiver<Order>, left: &'a Cell<Option<Order>>) -> App<'a> {
+        let shared = engine.shared.clone();
+        let mut a = App { engine, shared, driver: Driver::Missing, typed: String::new(), address: String::new(), by_hand: false, starts: system::starts(), orders, left };
+        a.check_driver();
         #[cfg(not(windows))]
         a.demo();
         a
     }
 
-    /// Machine de développement : montre un état sans deuxième PC (ECHO_DEMO=code, tape ou direct).
+    fn check_driver(&mut self) {
+        let ready = system::ready();
+        self.engine.ready.store(ready, Ordering::Relaxed);
+        self.driver = if ready { Driver::Ready } else { Driver::Missing };
+    }
+
+    /// Machine de développement : montre un état sans deuxième PC (ECHO_DEMO=code, tape, direct, retour ou pause).
     #[cfg(not(windows))]
     fn demo(&mut self) {
         let phase = match std::env::var("ECHO_DEMO").as_deref() {
             Ok("code") => Phase::Showing("PC-FIXE".into(), "482915".into()),
             Ok("tape") => Phase::Typing("PORTABLE".into()),
             Ok("direct") => Phase::Live("PORTABLE".into()),
+            Ok("retour") => Phase::Back("PORTABLE".into()),
+            Ok("pause") => return self.shared.open.store(false, Ordering::Relaxed),
             _ => return,
         };
         *self.shared.phase.lock() = phase;
@@ -250,30 +268,9 @@ impl App {
 
     /// Prend un rôle, ou revient au choix.
     fn enter(&mut self, role: Option<Role>) {
-        (self.host, self.call, self.search) = (None, None, None);
-        (self.by_hand, *self.shared.note.lock()) = (false, None);
-        {
-            let mut c = self.shared.config.lock();
-            if c.role != role {
-                c.role = role;
-                c.save();
-            }
-        }
-        let r = match role {
-            None => Ok(()),
-            Some(Role::Main) => {
-                system::tidy();
-                self.driver = if system::ready() { Driver::Ready } else { Driver::Missing };
-                Search::start(PORT).map(|s| self.search = Some(s)).map_err(Into::into)
-            }
-            Some(Role::Screen) => {
-                let Screen { w, h } = system::screen();
-                Host::start(self.shared.clone(), Screen { w, h }, true).map(|h| self.host = Some(h))
-            }
-        };
-        if let Err(e) = r {
-            *self.shared.note.lock() = Some(format!("{e:#}"));
-        }
+        self.by_hand = false;
+        self.engine.enter(role);
+        self.check_driver();
     }
 
     fn work(&mut self, what: &'static str, job: fn() -> anyhow::Result<()>) {
@@ -287,7 +284,7 @@ impl App {
 
     fn connect(&mut self, ip: IpAddr, id: Option<String>, name: String) {
         self.typed.clear();
-        self.call = Some(Call::start(self.shared.clone(), ip, id, name));
+        self.engine.connect(ip, id, name);
     }
 
     // ---------------- Pages ----------------
@@ -318,8 +315,7 @@ impl App {
     }
 
     fn list(&mut self, ui: &mut Ui) {
-        let me = self.shared.config.lock().id.clone();
-        let found: Vec<_> = self.search.as_ref().map(|s| s.found()).unwrap_or_default().into_iter().filter(|f| f.card.id != me).collect();
+        let found = self.engine.found();
         let mut chosen = None;
         for f in &found {
             card(ui, |ui| {
@@ -396,11 +392,8 @@ impl App {
                 }
             });
         });
-        if let (Some(code), Some(c)) = (done, &self.call) {
-            match code {
-                Some(code) => c.code(Some(code)),
-                None => c.stop(),
-            }
+        if let Some(code) = done {
+            self.engine.code(code);
             self.typed.clear();
         }
     }
@@ -430,7 +423,7 @@ impl App {
             stop = ui.button("Arrêter").clicked();
         });
         if stop {
-            self.call = None;
+            self.engine.disconnect();
         }
     }
 
@@ -439,7 +432,7 @@ impl App {
             let what = *what;
             if let Ok(r) = rx.try_recv() {
                 *self.shared.note.lock() = r.err();
-                self.driver = if system::ready() { Driver::Ready } else { Driver::Missing };
+                self.check_driver();
             }
             card(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -463,12 +456,87 @@ impl App {
                     });
                     stop = ui.button("Annuler").clicked();
                 });
-                if let (true, Some(c)) = (stop, &self.call) {
-                    c.stop();
+                if stop {
+                    self.engine.disconnect();
+                }
+            }
+            Phase::Back(name) => {
+                let mut stop = false;
+                card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
+                        ui.label(bold(format!("Reconnexion à {name}…"), 16.0));
+                    });
+                    ui.label(soft("La liaison a été coupée. Vos fenêtres restent en place un moment."));
+                    stop = ui.button("Arrêter").clicked();
+                });
+                if stop {
+                    self.engine.disconnect();
                 }
             }
             Phase::Typing(name) => self.typing(ui, &name),
             Phase::Live(name) => self.live(ui, &name),
+        }
+    }
+
+    /// Nouvelle version prête, ou nouveautés de celle qui vient d'arriver. `true` : les nouveautés prennent la place du reste.
+    fn version_card(&mut self, ui: &mut Ui) -> bool {
+        if let Some(v) = crate::maj::ready().filter(|_| self.shared.phase() == Phase::Idle) {
+            let mut go = false;
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(bold(format!("Version {v} prête"), 15.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| go = primary(ui, "Redémarrer Écho", true));
+                });
+            });
+            if go {
+                self.left.set(Some(Order::Update));
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return false;
+        }
+        let mine = env!("CARGO_PKG_VERSION");
+        if self.shared.config.lock().news == mine {
+            return false;
+        }
+        let mut seen = false;
+        card(ui, |ui| {
+            ui.label(bold(format!("Nouveautés de la {mine}"), 15.0));
+            for l in crate::maj::news(mine) {
+                ui.label(soft(format!("•  {l}")));
+            }
+            seen = link(ui, "Compris");
+        });
+        if seen {
+            let mut c = self.shared.config.lock();
+            c.news = mine.into();
+            c.save();
+        }
+        true
+    }
+
+    fn settings(&mut self, ui: &mut Ui, role: Role) {
+        let mut auto = !self.shared.config.lock().manual;
+        let (mut starts, mut error) = (self.starts, None);
+        let mut pressed = (false, false);
+        card(ui, |ui| {
+            let text = if role == Role::Main { "Dès que le portable est là, il redevient un écran" } else { "L'ordinateur principal peut se connecter sans rien demander" };
+            pressed.0 = switch(ui, &mut auto, "Connexion automatique", text);
+            ui.add_space(6.0);
+            pressed.1 = switch(ui, &mut starts, "Démarrer avec Windows", "Sans fenêtre : Écho attend près de l'horloge");
+        });
+        if pressed.0 {
+            let mut c = self.shared.config.lock();
+            c.manual = !auto;
+            c.save();
+            self.shared.open.store(auto, Ordering::Relaxed);
+        }
+        if pressed.1 {
+            error = system::set_starts(starts).err();
+            self.starts = system::starts();
+        }
+        if let Some(e) = error {
+            *self.shared.note.lock() = Some(format!("{e:#}"));
         }
     }
 
@@ -485,12 +553,36 @@ impl App {
                 ui.label(bold(format!("Connecté à {name}"), 16.0));
                 ui.label(soft("L'image s'affiche en plein écran. Échap pour arrêter."));
             }),
-            _ if self.host.is_some() => card(ui, |ui| {
+            Phase::Back(name) => card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
+                    ui.label(bold(format!("En attente de {name}…"), 16.0));
+                });
+                ui.label(soft("La liaison a été coupée, elle reprendra toute seule."));
+            }),
+            _ if self.engine.is_waiting() && !self.shared.open.load(Ordering::Relaxed) && !self.shared.config.lock().manual => {
+                let mut again = false;
+                card(ui, |ui| {
+                    ui.label(bold("En pause", 16.0));
+                    ui.label(soft("Vous avez arrêté l'affichage : l'ordinateur principal ne se reconnectera pas tout seul."));
+                    ui.add_space(4.0);
+                    again = primary(ui, "Reprendre", true);
+                });
+                if again {
+                    self.shared.open.store(true, Ordering::Relaxed);
+                }
+            }
+            _ if self.engine.is_waiting() => card(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
                     ui.label(bold("En attente de l'ordinateur principal", 16.0));
                 });
-                ui.label(soft(format!("Sur l'autre PC, ouvrez Écho, choisissez « Ordinateur principal », puis connectez-vous à « {} ».", pc_name())));
+                let c = self.shared.config.lock();
+                if c.paired() && !c.manual {
+                    ui.label(soft("Il se connectera tout seul dès qu'il sera là."));
+                } else {
+                    ui.label(soft(format!("Sur l'autre PC, ouvrez Écho, choisissez « Ordinateur principal », puis connectez-vous à « {} ».", pc_name())));
+                }
                 let a = my_addresses().iter().take(3).map(|a| a.to_string()).collect::<Vec<_>>();
                 if !a.is_empty() {
                     ui.label(soft(format!("Adresse de ce PC : {}", a.join("  ou  "))));
@@ -501,12 +593,27 @@ impl App {
     }
 }
 
-impl eframe::App for App {
+impl eframe::App for App<'_> {
+    /// Appelé aussi quand la fenêtre est réduite.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        while let Ok(o) = self.orders.try_recv() {
+            match o {
+                Order::Open => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                // La mise à jour attend que la fenêtre soit fermée ; le bouton, lui, passe par `left`.
+                Order::Update => {}
+                Order::Quit => {
+                    self.left.set(Some(o));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let role = self.shared.config.lock().role;
-        if self.call.as_ref().map(|c| c.done()).unwrap_or(false) {
-            self.call = None;
-        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BACK).inner_margin(Margin::symmetric(26, 24))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(bold("Écho", 26.0));
@@ -530,10 +637,16 @@ impl eframe::App for App {
                     *self.shared.note.lock() = None;
                 }
             }
+            let news = self.version_card(ui);
             match role {
                 None => self.home(ui),
                 Some(Role::Main) => self.main_role(ui),
                 Some(Role::Screen) => self.screen_role(ui),
+            }
+            // Pas pendant la première liaison : une seule chose à la fois.
+            let calm = !news && matches!(self.shared.phase(), Phase::Idle | Phase::Live(_) | Phase::Back(_)) && (role == Some(Role::Screen) || matches!(self.driver, Driver::Ready));
+            if let Some(r) = role.filter(|_| calm) {
+                self.settings(ui, r);
             }
             ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                 ui.horizontal(|ui| {
@@ -541,7 +654,7 @@ impl eframe::App for App {
                     if let Some(j) = crate::journal::path().filter(|_| link(ui, "Journal")) {
                         let _ = std::process::Command::new(if cfg!(windows) { "notepad" } else { "xdg-open" }).arg(j).spawn();
                     }
-                    let idle = role == Some(Role::Main) && matches!(self.driver, Driver::Ready) && self.call.is_none();
+                    let idle = role == Some(Role::Main) && matches!(self.driver, Driver::Ready) && !self.engine.is_calling();
                     if idle && link(ui, "Retirer l'écran virtuel") {
                         self.work("Retrait en cours…", system::remove);
                     }
