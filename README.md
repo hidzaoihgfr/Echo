@@ -9,7 +9,7 @@ La même application tourne sur les deux PC :
 ## Première fois
 
 1. Fermez tout autre logiciel de deuxième écran (SpaceDesk…) sur les deux PC.
-2. Sur les deux PC, téléchargez `Echo.exe` depuis la [dernière version](https://github.com/hidzaoihgfr/echo-ecran/releases/latest) et ouvrez-le. Si Windows affiche « Windows a protégé votre ordinateur » : « Informations complémentaires », puis « Exécuter quand même ». Écho s'installe tout seul.
+2. Sur les deux PC, téléchargez `Echo.exe` depuis la [dernière version](https://github.com/hidzaoihgfr/echo/releases/latest) et ouvrez-le. Si Windows affiche « Windows a protégé votre ordinateur » : « Informations complémentaires », puis « Exécuter quand même ». Écho s'installe tout seul.
 3. Sur le PC fixe : « Ordinateur principal », puis « Installer ». Acceptez les demandes de Windows.
 4. Sur le portable : « Deuxième écran ». Acceptez l'autorisation pour le réseau.
 5. Sur le PC fixe : « Connecter », puis tapez le code affiché sur le portable.

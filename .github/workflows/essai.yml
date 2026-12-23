@@ -106,7 +106,8 @@ jobs:
         run: |
           $v = (Select-String '^version = "(.+)"' Cargo.toml).Matches[0].Groups[1].Value
           $points = ((Get-Content NOUVEAUTES.md -Raw -Encoding UTF8) -split '(?m)^## ' | Where-Object { $_.StartsWith("$v | ") } | Select-Object -First 1) -split "`r?`n" | Where-Object { $_.StartsWith("- ") }
-          @{ version = $v; url = "https://github.com/${{ github.repository }}/releases/download/v$v/Echo.exe"; sha256 = (Get-FileHash sortie\Echo.exe).Hash.ToLower() } | ConvertTo-Json | Set-Content sortie\version.json -Encoding utf8NoBOM
+          # L'ancien nom du projet, que GitHub redirige : c'est la seule adresse que la version 0.2.0 accepte.
+          @{ version = $v; url = "https://github.com/hidzaoihgfr/echo-ecran/releases/download/v$v/Echo.exe"; sha256 = (Get-FileHash sortie\Echo.exe).Hash.ToLower() } | ConvertTo-Json | Set-Content sortie\version.json -Encoding utf8NoBOM
           gh release delete essai --cleanup-tag --yes 2>&1 | Out-Null
           gh release create "v$v" sortie\Echo.exe sortie\version.json sortie\LICENCES.txt --target $env:GITHUB_SHA --title "Écho $v" --notes ($points -join "`n")
           exit $LASTEXITCODE
