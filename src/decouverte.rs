@@ -23,6 +23,9 @@ pub struct Card {
     /// Accepte qu'on se connecte sans rien lui demander. Faux après « Échap », jusqu'à ce que l'utilisateur reprenne.
     #[serde(default = "yes")]
     pub open: bool,
+    /// Change à chaque ouverture d'Écho et à chaque réveil : même parti une seconde, il est « revenu ».
+    #[serde(default)]
+    pub turn: u32,
 }
 
 /// La première version d'Écho ne le disait pas.
@@ -105,7 +108,15 @@ impl Search {
                     }
                     found.lock().retain(|f| f.seen.elapsed() < GONE);
                 }
-                let Ok((n, from)) = s.recv_from(&mut b) else { continue };
+                let (n, from) = match s.recv_from(&mut b) {
+                    Ok(x) => x,
+                    // Une erreur qui dure (réseau coupé) ne doit pas faire tourner cette boucle à vide.
+                    Err(e) if !matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                    Err(_) => continue,
+                };
                 let Ok(card) = serde_json::from_slice::<Card>(&b[..n]) else { continue };
                 let mut l = found.lock();
                 let new = Found { card, ip: from.ip(), seen: Instant::now() };
@@ -148,7 +159,7 @@ mod tests {
 
     #[test]
     fn finds_the_other_pc() {
-        let card = Card { id: "b".into(), name: "Portable".into(), w: 1920, h: 1080, open: true };
+        let card = Card { id: "b".into(), name: "Portable".into(), w: 1920, h: 1080, open: true, turn: 3 };
         let port = 47923;
         let c = card.clone();
         let run = answer(move || c.clone(), port).unwrap();
@@ -160,6 +171,7 @@ mod tests {
         assert_eq!(s.found().into_iter().map(|f| f.card).collect::<Vec<_>>(), [card]);
         drop(run);
         // Réponse de la première version.
-        assert!(serde_json::from_str::<Card>(r#"{"id":"b","name":"P","w":1,"h":1}"#).unwrap().open);
+        let old = serde_json::from_str::<Card>(r#"{"id":"b","name":"P","w":1,"h":1}"#).unwrap();
+        assert!(old.open && old.turn == 0);
     }
 }

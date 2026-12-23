@@ -61,6 +61,7 @@ pub use self::real::*;
 mod real {
     use super::*;
     use crate::app::Phase;
+    use crate::config::Config;
     use crate::moteur::Engine;
     use crate::win::depot;
     use crate::win::wide;
@@ -142,12 +143,17 @@ mod real {
     /// Cherche une version plus récente, la télécharge et la vérifie.
     fn look(engine: &Engine) -> Result<Option<String>> {
         let Some(l) = read(&fetch(FEED)?, depot::version())? else { return Ok(None) };
-        if READY.lock().as_ref() == Some(&l.version) || engine.shared.config.lock().updated == l.version {
+        if READY.lock().as_ref() == Some(&l.version) || !engine.shared.config.lock().wants(&l.version) {
             return Ok(None);
         }
         let data = fetch(&l.url)?;
         check(&data, &l)?;
         depot::write(&waiting()?, &data)?;
+        {
+            let mut c = engine.shared.config.lock();
+            c.waiting = Some((l.version.clone(), l.sha256.to_lowercase()));
+            c.save();
+        }
         *READY.lock() = Some(l.version.clone());
         Ok(Some(l.version))
     }
@@ -174,7 +180,6 @@ mod real {
                     left = left.saturating_sub(Duration::from_secs(20));
                     if ready().is_some() && engine.shared.phase() == Phase::Idle && !crate::ui::is_open() {
                         let _ = tell.send(Order::Update);
-                        // Si la mise en place échoue, le prochain essai attend la prochaine recherche.
                         break;
                     }
                 }
@@ -182,14 +187,27 @@ mod real {
         });
     }
 
-    /// Met la nouvelle version à la place de celle-ci. Windows permet de renommer un programme ouvert, pas de l'écraser.
-    pub fn install(engine: &Engine) -> Result<()> {
-        {
-            let mut c = engine.shared.config.lock();
-            c.updated = ready().unwrap_or_default();
-            c.save();
+    /// Met en place la version qui attend, s'il y en a une. Fait quand Écho ne sert pas, quand il se ferme, et au lancement :
+    /// un PC toujours connecté, puis éteint, n'offre pas d'autre moment.
+    pub fn place(c: &mut Config) -> Result<bool> {
+        if !depot::is_home() {
+            return Ok(false);
         }
+        let Some((v, sum)) = c.waiting.take() else { return Ok(false) };
+        let r = swap(&v, &sum).with_context(|| format!("version {v}"));
+        c.tried(v, r.is_ok());
+        r.map(|_| true)
+    }
+
+    /// Windows permet de renommer un programme ouvert, pas de l'écraser.
+    fn swap(version: &str, sum: &str) -> Result<()> {
         let (exe, new, old) = (depot::exe()?, waiting()?, depot::home()?.join("Echo.ancien.exe"));
+        if !newer(version, depot::version()) {
+            bail!("celle-ci est aussi récente");
+        }
+        if hex::encode(Sha256::digest(std::fs::read(&new).context("elle n'est plus là")?)) != sum {
+            bail!("son fichier a changé depuis sa vérification");
+        }
         let _ = std::fs::remove_file(&old);
         std::fs::rename(&exe, &old).context("l'ancienne version n'a pas pu être mise de côté")?;
         if let Err(e) = std::fs::rename(&new, &exe) {
@@ -201,11 +219,13 @@ mod real {
 
     /// Au lancement : efface ce que la mise à jour a laissé.
     pub fn tidy() {
-        std::thread::spawn(|| {
-            let Ok(h) = depot::home() else { return };
-            for _ in 0..20 {
-                let left: Vec<_> = ["Echo.ancien.exe", "Echo.nouveau.exe"].iter().map(|f| h.join(f)).filter(|f| f.exists()).collect();
-                if left.iter().all(|f| std::fs::remove_file(f).is_ok()) {
+        let (Ok(new), Ok(h)) = (waiting(), depot::home()) else { return };
+        let _ = std::fs::remove_file(new);
+        let old = h.join("Echo.ancien.exe");
+        // L'ancien programme finit peut-être de se fermer.
+        std::thread::spawn(move || {
+            for _ in 0..30 {
+                if !old.exists() || std::fs::remove_file(&old).is_ok() {
                     return;
                 }
                 std::thread::sleep(Duration::from_secs(1));

@@ -37,8 +37,12 @@ pub struct Config {
     pub told: bool,
     /// Dernière version dont les nouveautés ont été lues.
     pub news: String,
+    /// Version téléchargée qui attend sa mise en place, et son empreinte.
+    pub waiting: Option<(String, String)>,
     /// Dernière version mise en place toute seule : jamais deux fois la même, même si elle s'annonce mal.
-    pub updated: String,
+    updated: String,
+    /// Mise en place ratée : version, et nombre d'essais.
+    failed: (String, u8),
     #[serde(skip)]
     path: PathBuf,
 }
@@ -58,13 +62,25 @@ pub fn folder() -> PathBuf {
     base.join("Echo")
 }
 
+/// Au démarrage de Windows, un antivirus peut tenir le fichier un instant : le croire absent ferait oublier l'autre PC.
+fn read(path: &std::path::Path) -> Option<Vec<u8>> {
+    for _ in 0..30 {
+        match std::fs::read(path) {
+            Ok(b) => return Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)),
+        }
+    }
+    None
+}
+
 impl Config {
     pub fn load() -> Config {
         Self::from(folder().join("reglages.json"))
     }
 
     pub fn from(path: PathBuf) -> Config {
-        let mut c: Config = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut c: Config = read(&path).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         c.path = path;
         if c.id.len() != 32 {
             // Première ouverture : rien n'est nouveau pour quelqu'un qui découvre Écho.
@@ -83,6 +99,23 @@ impl Config {
         if serde_json::to_vec_pretty(self).ok().and_then(|b| std::fs::write(&tmp, b).ok()).is_some() {
             let _ = std::fs::rename(&tmp, &self.path);
         }
+    }
+
+    /// Cette version mérite-t-elle un essai ? Jamais une fois en place, et trois échecs au plus.
+    pub fn wants(&self, version: &str) -> bool {
+        self.updated != version && !(self.failed.0 == version && self.failed.1 >= 3)
+    }
+
+    /// Résultat d'une mise en place.
+    pub fn tried(&mut self, version: String, ok: bool) {
+        if ok {
+            self.updated = version;
+        } else if self.failed.0 == version {
+            self.failed.1 += 1;
+        } else {
+            self.failed = (version, 1);
+        }
+        self.save();
     }
 
     pub fn me(&self) -> Peer {
@@ -165,6 +198,25 @@ mod protect {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gives_up_on_a_bad_update() {
+        let path = std::env::temp_dir().join(format!("echo-{}", hex::encode(random::<8>()))).join("r.json");
+        let mut c = Config::from(path.clone());
+        assert!(c.wants("0.3.0"));
+        c.tried("0.3.0".into(), false);
+        c.tried("0.3.0".into(), false);
+        assert!(c.wants("0.3.0"));
+        c.tried("0.3.0".into(), false);
+        assert!(!c.wants("0.3.0") && c.wants("0.3.1"));
+        c.tried("0.3.1".into(), true);
+        assert!(!Config::from(path.clone()).wants("0.3.1"));
+        // Réglages de la première version : rien n'est perdu.
+        std::fs::write(&path, r#"{"id":"0123456789abcdef0123456789abcdef","role":"screen","known":[{"id":"b","name":"Fixe","secret":"00","ip":null}],"place":null}"#).unwrap();
+        let old = Config::from(path.clone());
+        assert!(old.role == Some(Role::Screen) && old.knows("b") && old.news.is_empty() && !old.manual && old.wants("0.2.0"));
+        let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
 
     #[test]
     fn remembers_a_pc() {

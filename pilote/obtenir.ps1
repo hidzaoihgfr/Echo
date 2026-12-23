@@ -17,3 +17,6 @@ foreach ($f in "MttVDD.cat", "MttVDD.dll") {
   "$f : $($s.Status), $($s.SignerCertificate.Subject)"
   if ($s.Status -ne "Valid" -or $s.SignerCertificate.Subject -notmatch "CN=SignPath Foundation") { throw "Signature inattendue pour $f." }
 }
+# Sa licence accompagne chaque version d'Écho.
+gh api "repos/VirtualDrivers/Virtual-Display-Driver/license" -H "Accept: application/vnd.github.raw+json" | Set-Content "$ici\LICENCE.txt" -Encoding utf8NoBOM
+if (-not (Select-String "MIT License" "$ici\LICENCE.txt" -Quiet)) { throw "Licence du pilote introuvable." }

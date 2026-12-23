@@ -1,6 +1,7 @@
 /target
 /pilote/*.zip
 /pilote/MttVDD.*
+/pilote/LICENCE.txt
 /essai
 /sortie
 *.dll

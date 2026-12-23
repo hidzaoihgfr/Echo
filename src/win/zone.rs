@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::RegisterSuspendResumeNotification;
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -52,7 +53,8 @@ fn copy(to: &mut [u16], s: &str) {
     to[v.len()] = 0;
 }
 
-unsafe fn icon(hwnd: HWND, what: NOTIFY_ICON_MESSAGE, tip: &str, balloon: Option<&str>) {
+/// `false` : la barre des tâches n'en veut pas pour l'instant.
+unsafe fn icon(hwnd: HWND, what: NOTIFY_ICON_MESSAGE, tip: &str, balloon: Option<&str>) -> bool {
     let mut d = NOTIFYICONDATAW { cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32, hWnd: hwnd, uID: 1, uCallbackMessage: ICON, ..Default::default() };
     if what != NIM_DELETE {
         d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
@@ -65,7 +67,7 @@ unsafe fn icon(hwnd: HWND, what: NOTIFY_ICON_MESSAGE, tip: &str, balloon: Option
             copy(&mut d.szInfo, b);
         }
     }
-    let _ = Shell_NotifyIconW(what, &d);
+    Shell_NotifyIconW(what, &d).as_bool()
 }
 
 unsafe fn menu(hwnd: HWND, c: &Ctx) {
@@ -136,20 +138,30 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             thread_local!(static LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) });
             let tip = format!("Écho : {}", status(&c.engine));
             LAST.with(|l| {
-                if *l.borrow() != tip {
-                    icon(hwnd, NIM_MODIFY, &tip, None);
+                // Au démarrage de Windows, la barre des tâches n'est pas toujours prête : on recommence jusqu'à ce que l'icône y soit.
+                if *l.borrow() != tip && (icon(hwnd, NIM_MODIFY, &tip, None) || icon(hwnd, NIM_ADD, &tip, None)) {
                     *l.borrow_mut() = tip;
                 }
             });
+            // Un code à montrer alors que la fenêtre est fermée : personne ne le verrait.
+            if matches!(c.engine.shared.phase(), Phase::Showing(..)) && !crate::ui::is_open() {
+                return order(Order::Open);
+            }
             LRESULT(0)
         }
-        // Windows s'éteint pendant une séance : l'écran virtuel est retiré, sinon il serait encore là au prochain démarrage.
+        // Windows s'éteint pendant une séance : au revoir à l'autre PC, et l'écran virtuel est retiré, sinon il serait encore là
+        // au prochain démarrage.
         WM_ENDSESSION if wp.0 != 0 => {
+            c.engine.close();
             let _ = super::display::detach();
             LRESULT(0)
         }
-        WM_POWERBROADCAST if wp.0 as u32 == PBT_APMSUSPEND => {
-            c.engine.asleep();
+        WM_POWERBROADCAST => {
+            match wp.0 as u32 {
+                PBT_APMSUSPEND => c.engine.asleep(),
+                PBT_APMRESUMEAUTOMATIC => c.engine.awake(),
+                _ => {}
+            }
             LRESULT(1)
         }
         m if m == c.again => {
@@ -177,6 +189,8 @@ impl Zone {
                 let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, CLASS, w!("Écho"), WS_POPUP, 0, 0, 0, 0, None, None, Some(me.into()), None)?;
                 icon(hwnd, NIM_ADD, &format!("Écho : {}", status(&engine)), None);
                 SetTimer(Some(hwnd), 1, 1500, None);
+                // Sans cette demande, les portables récents (veille « connectée ») ne préviennent pas.
+                let _ = RegisterSuspendResumeNotification(HANDLE(hwnd.0), DEVICE_NOTIFY_WINDOW_HANDLE);
                 Ok(hwnd)
             };
             match open() {
@@ -202,7 +216,9 @@ impl Zone {
 
 impl Drop for Zone {
     fn drop(&mut self) {
-        unsafe { icon(HWND(self.0 as *mut _), NIM_DELETE, "", None) }
+        unsafe {
+            icon(HWND(self.0 as *mut _), NIM_DELETE, "", None);
+        }
     }
 }
 

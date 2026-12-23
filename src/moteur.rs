@@ -11,11 +11,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_millis(250);
+/// Place déjà prise à l'ouverture : nouvel essai après ce délai.
+const AGAIN: Duration = Duration::from_secs(3);
 
 /// Pourquoi un écran connu n'est pas rappelé tout de suite.
 enum Hold {
-    /// L'utilisateur a arrêté : on attend que cet écran disparaisse puis revienne, ou qu'il redise qu'il est prêt.
-    Stopped { closed: bool },
+    /// L'utilisateur a arrêté : on attend que cet écran s'en aille puis revienne, ou qu'il redise qu'il est prêt.
+    Stopped { closed: bool, turn: u32 },
     /// La liaison a échoué : nouvel essai plus tard, de moins en moins souvent.
     Failed { until: Instant, times: u32 },
 }
@@ -26,6 +28,8 @@ struct State {
     search: Option<Arc<Search>>,
     call: Option<(Call, Option<String>)>,
     hold: HashMap<String, Hold>,
+    /// Dernière prise de rôle.
+    opened: Option<Instant>,
 }
 
 pub struct Engine {
@@ -56,7 +60,6 @@ impl Engine {
     pub fn enter(&self, role: Option<Role>) {
         let mut s = self.state.lock();
         *s = State::default();
-        *self.shared.note.lock() = None;
         {
             let mut c = self.shared.config.lock();
             if c.role != role {
@@ -64,14 +67,20 @@ impl Engine {
                 c.save();
             }
         }
+        self.open(&mut s, role);
+    }
+
+    fn open(&self, s: &mut State, role: Option<Role>) {
         let r: Result<()> = match role {
             None => Ok(()),
             Some(Role::Main) => Search::start(self.shared.port).map(|x| s.search = Some(Arc::new(x))).map_err(Into::into),
-            Some(Role::Screen) => Host::start(self.shared.clone()).map(|h| s.host = Some(h)),
+            Some(Role::Screen) => {
+                self.awake();
+                Host::start(self.shared.clone()).map(|h| s.host = Some(h))
+            }
         };
-        if let Err(e) = r {
-            *self.shared.note.lock() = Some(format!("{e:#}"));
-        }
+        s.opened = Some(Instant::now());
+        *self.shared.note.lock() = r.err().map(|e| format!("{e:#}"));
     }
 
     /// Deuxième écran : attend-il vraiment ?
@@ -119,8 +128,14 @@ impl Engine {
 
     /// Arrêt demandé par l'utilisateur, sur ce PC.
     pub fn disconnect(&self) {
-        if let Some((c, _)) = &self.state.lock().call {
+        let s = self.state.lock();
+        if let Some((c, _)) = &s.call {
             c.stop();
+        }
+        if let Some(h) = &s.host {
+            // Comme « Échap » : l'ordinateur principal ne revient pas tant qu'on n'a pas repris.
+            self.shared.open.store(false, Ordering::Relaxed);
+            h.end_session();
         }
     }
 
@@ -132,32 +147,42 @@ impl Engine {
         }
     }
 
+    /// Ce PC se réveille, ou reprend son rôle : l'ordinateur principal peut le rappeler, même s'il ne l'a pas vu partir.
+    pub fn awake(&self) {
+        self.shared.turn.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn tick(&self) {
         let mut s = self.state.lock();
+        let role = self.shared.config.lock().role;
+        if role.is_some() && s.host.is_none() && s.search.is_none() && s.opened.map(|t| t.elapsed() > AGAIN).unwrap_or(false) {
+            // Un ancien Écho était peut-être encore ouvert : il finira par laisser la place.
+            self.open(&mut s, role);
+        }
+        let found = s.search.as_ref().map(|x| x.found()).unwrap_or_default();
         if s.call.as_ref().map(|(c, _)| c.done()).unwrap_or(false) {
             if let Some((c, id)) = s.call.take() {
                 let how = c.wait();
                 if let Some(id) = id {
+                    let turn = found.iter().find(|f| f.card.id == id).map(|f| f.card.turn).unwrap_or(0);
                     let times = match s.hold.get(&id) {
                         Some(Hold::Failed { times, .. }) => times + 1,
                         _ => 0,
                     };
                     s.hold.insert(id, match how {
-                        Outcome::Stopped | Outcome::Left => Hold::Stopped { closed: false },
-                        Outcome::Failed => Hold::Failed { until: Instant::now() + Duration::from_secs(2 << times.min(4)), times },
+                        Outcome::Stopped | Outcome::Left => Hold::Stopped { closed: false, turn },
+                        Outcome::Failed => Hold::Failed { until: Instant::now() + Duration::from_secs(2 << times.min(5)), times },
                     });
                 }
             }
         }
-        let Some(search) = s.search.clone() else { return };
-        let found = search.found();
         // Un écran parti du réseau repart de zéro à son retour.
         s.hold.retain(|id, _| found.iter().any(|f| f.card.id == *id));
         for f in &found {
-            if let Some(Hold::Stopped { closed }) = s.hold.get_mut(&f.card.id) {
+            if let Some(Hold::Stopped { closed, turn }) = s.hold.get_mut(&f.card.id) {
                 if !f.card.open {
                     *closed = true;
-                } else if *closed {
+                } else if *closed || *turn != f.card.turn {
                     s.hold.remove(&f.card.id);
                 }
             }
@@ -213,6 +238,8 @@ mod tests {
         seen: AtomicU32,
         /// L'utilisateur du portable appuie sur Échap.
         escape: AtomicBool,
+        /// La prochaine ouverture plante, comme un pilote graphique en panne.
+        boom: AtomicBool,
         said: Mutex<Vec<String>>,
     }
     struct Fake(Arc<Counts>);
@@ -268,10 +295,12 @@ mod tests {
             Ok(Box::new(()))
         }
         fn view(&self, _: &str) -> Result<Box<dyn View>> {
+            assert!(!self.0.boom.swap(false, Ordering::SeqCst), "panne d'essai");
             self.0.views.fetch_add(1, Ordering::SeqCst);
             Ok(Box::new(Eyes(self.0.clone(), Default::default())))
         }
         fn source(&self, _: Screen, _: Option<(i32, i32)>, _: Box<dyn FnOnce((i32, i32)) + Send>) -> Result<Box<dyn Source>> {
+            assert!(!self.0.boom.swap(false, Ordering::SeqCst), "panne d'essai");
             self.0.sources.fetch_add(1, Ordering::SeqCst);
             self.0.alive.fetch_add(1, Ordering::SeqCst);
             Ok(Box::new(Lens(self.0.clone())))
@@ -380,6 +409,47 @@ mod tests {
         assert_eq!(main.phase(), Phase::Idle);
         main.engine.close();
         assert_eq!(main.count(|c| &c.alive), 0);
+    }
+
+    /// Un ancien Écho encore ouvert, un réveil éclair, un arrêt depuis le portable, une panne : tout finit par revenir.
+    #[test]
+    fn recovers_from_everything() {
+        let port = 47934;
+        // La place est prise : le portable le dit, puis s'ouvre dès qu'elle se libère.
+        let old = std::net::TcpListener::bind(("0.0.0.0", port)).unwrap();
+        let (main, screen) = (pc(Role::Main, port), pc(Role::Screen, port));
+        assert!(!screen.engine.is_waiting() && screen.engine.shared.note.lock().as_deref().unwrap_or("").contains("déjà ouvert"));
+        drop(old);
+        until("le portable s'ouvre", || screen.engine.is_waiting());
+        assert!(screen.engine.shared.note.lock().is_none());
+        pair(&main, &screen);
+
+        // Veille d'une seconde : trop courte pour que le PC fixe ait vu le portable partir.
+        screen.engine.asleep();
+        until("endormi", || main.phase() == Phase::Idle && screen.phase() == Phase::Idle);
+        std::thread::sleep(Duration::from_millis(700));
+        assert!(!main.engine.found().is_empty() && main.phase() == Phase::Idle);
+        screen.engine.awake();
+        until("réveillé", || main.live() && screen.live());
+
+        // Arrêt depuis l'icône ou la fenêtre du portable : une pause, comme « Échap ».
+        screen.engine.disconnect();
+        until("arrêt", || main.phase() == Phase::Idle && screen.phase() == Phase::Idle);
+        std::thread::sleep(Duration::from_millis(1800));
+        assert_eq!((main.phase(), screen.engine.shared.open.load(Ordering::Relaxed)), (Phase::Idle, false));
+
+        // Une panne au moment d'ouvrir, d'un côté puis de l'autre : un nouvel essai suffit.
+        for broken in [&screen, &main] {
+            broken.counts.boom.store(true, Ordering::SeqCst);
+            screen.engine.shared.open.store(true, Ordering::Relaxed);
+            until("remis de la panne", || !broken.counts.boom.load(Ordering::SeqCst) && main.live() && screen.live());
+            let n = screen.count(|c| &c.seen);
+            until("les images arrivent", || screen.count(|c| &c.seen) > n + 5);
+            assert_eq!(main.count(|c| &c.alive), 1);
+            screen.engine.disconnect();
+            until("arrêt", || main.phase() == Phase::Idle && screen.phase() == Phase::Idle && main.count(|c| &c.alive) == 0);
+            std::thread::sleep(Duration::from_millis(1300));
+        }
     }
 
     /// Relais entre les deux PC, que l'essai peut couper comme un Wi-Fi qui lâche.

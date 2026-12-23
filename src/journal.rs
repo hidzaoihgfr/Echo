@@ -8,10 +8,6 @@ static FILE: OnceLock<PathBuf> = OnceLock::new();
 pub fn open(folder: PathBuf) {
     let _ = std::fs::create_dir_all(&folder);
     let f = folder.join("journal.txt");
-    // Repart de zéro au-delà de 300 Ko.
-    if std::fs::metadata(&f).map(|m| m.len() > 300_000).unwrap_or(false) {
-        let _ = std::fs::remove_file(&f);
-    }
     let _ = FILE.set(f);
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
@@ -26,7 +22,12 @@ pub fn path() -> Option<PathBuf> {
 
 pub fn line(s: &str) {
     eprintln!("{s}");
-    if let Some(mut f) = FILE.get().and_then(|p| std::fs::OpenOptions::new().create(true).append(true).open(p).ok()) {
+    let Some(p) = FILE.get() else { return };
+    // Écho tourne des semaines : au-delà de 300 Ko, le journal repart de zéro et l'ancien reste à côté.
+    if std::fs::metadata(p).map(|m| m.len() > 300_000).unwrap_or(false) {
+        let _ = std::fs::rename(p, p.with_file_name("journal-ancien.txt"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) {
         let _ = writeln!(f, "{} {s}", clock());
     }
 }

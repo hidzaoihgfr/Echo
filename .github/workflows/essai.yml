@@ -75,7 +75,18 @@ jobs:
           cargo build --locked --release
           New-Item -ItemType Directory -Force sortie | Out-Null
           Copy-Item target\release\echo.exe sortie\Echo.exe
+          "Écho contient le pilote d'écran virtuel « Virtual Display Driver » (https://github.com/VirtualDrivers/Virtual-Display-Driver), sous cette licence :`n", (Get-Content pilote\LICENCE.txt -Raw) | Set-Content sortie\LICENCES.txt -Encoding utf8
           "taille : $([Math]::Round((Get-Item sortie\Echo.exe).Length / 1MB, 1)) Mo"
+      # Un programme sans signature, qui s'installe et se met à jour seul, peut inquiéter l'antivirus : autant le savoir ici.
+      - name: Antivirus de Windows
+        shell: pwsh
+        run: |
+          $av = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          if (-not (Test-Path $av)) { "absent de cette machine"; exit 0 }
+          & $av -SignatureUpdate | Select-Object -Last 2
+          $dit = & $av -Scan -ScanType 3 -File "$pwd\sortie\Echo.exe" -DisableRemediation | Out-String
+          $dit; "code $LASTEXITCODE"
+          if ($dit -match "LIST OF DETECTED THREATS") { exit 1 } else { exit 0 }
       # Page « Releases » : les deux PC peuvent y prendre le fichier.
       - name: Mettre à disposition
         shell: pwsh
@@ -83,7 +94,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release delete prototype --cleanup-tag --yes 2>&1 | Out-Null
-          gh release create prototype sortie\Echo.exe --target $env:GITHUB_SHA --prerelease --title "Écho, prototype" --notes "Le même fichier pour les deux PC. Construit et essayé automatiquement."
+          gh release create prototype sortie\Echo.exe sortie\LICENCES.txt --target $env:GITHUB_SHA --prerelease --title "Écho, prototype" --notes "Le même fichier pour les deux PC. Construit et essayé automatiquement."
           exit $LASTEXITCODE
       # Une version que les Écho installés iront chercher : seulement quand l'envoi s'appelle « Publier… ».
       - name: Publier
@@ -95,5 +106,5 @@ jobs:
           $v = (Select-String '^version = "(.+)"' Cargo.toml).Matches[0].Groups[1].Value
           $points = ((Get-Content NOUVEAUTES.md -Raw -Encoding UTF8) -split '(?m)^## ' | Where-Object { $_.StartsWith("$v | ") } | Select-Object -First 1) -split "`r?`n" | Where-Object { $_.StartsWith("- ") }
           @{ version = $v; url = "https://github.com/${{ github.repository }}/releases/download/v$v/Echo.exe"; sha256 = (Get-FileHash sortie\Echo.exe).Hash.ToLower() } | ConvertTo-Json | Set-Content sortie\version.json -Encoding utf8NoBOM
-          gh release create "v$v" sortie\Echo.exe sortie\version.json --target $env:GITHUB_SHA --title "Écho $v" --notes ($points -join "`n")
+          gh release create "v$v" sortie\Echo.exe sortie\version.json sortie\LICENCES.txt --target $env:GITHUB_SHA --title "Écho $v" --notes ($points -join "`n")
           exit $LASTEXITCODE

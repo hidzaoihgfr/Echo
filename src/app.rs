@@ -4,10 +4,10 @@ use crate::canal::{self, Link, Peer, Refusal};
 use crate::config::Config;
 use crate::decouverte::{self, Card};
 use crate::seance::{self, explain, is_cut, End, Kept, Screen, Source, Stats, Stop, View};
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use parking_lot::Mutex;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -53,6 +53,8 @@ pub struct Shared {
     pub note: Mutex<Option<String>>,
     /// Deuxième écran : on peut se connecter à lui sans rien lui demander.
     pub open: AtomicBool,
+    /// Numéro du passage en cours : voir `Card::turn`.
+    pub turn: AtomicU32,
     pub machine: Box<dyn Machine>,
     pub port: u16,
 }
@@ -60,7 +62,7 @@ pub struct Shared {
 impl Shared {
     pub fn new(config: Config, machine: Box<dyn Machine>, port: u16) -> Arc<Shared> {
         let open = AtomicBool::new(!config.manual);
-        Arc::new(Shared { config: Mutex::new(config), phase: Mutex::new(Phase::Idle), stats: Default::default(), note: Mutex::new(None), open, machine, port })
+        Arc::new(Shared { config: Mutex::new(config), phase: Mutex::new(Phase::Idle), stats: Default::default(), note: Mutex::new(None), open, turn: AtomicU32::new(u32::from_le_bytes(canal::random())), machine, port })
     }
 
     pub fn phase(&self) -> Phase {
@@ -82,6 +84,11 @@ impl Shared {
         self.set(Phase::Idle);
         *self.stats.lock() = Stats::default();
     }
+}
+
+/// Une panne imprévue termine la séance, pas Écho : il tourne des jours entiers sans personne devant.
+fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(anyhow!("Une erreur imprévue a arrêté la séance. Le journal en garde la trace.")))
 }
 
 // ---------------- Deuxième écran ----------------
@@ -127,7 +134,7 @@ impl Host {
         let l = TcpListener::bind((Ipv4Addr::UNSPECIFIED, shared.port)).context(used)?;
         l.set_nonblocking(true)?;
         let (s, p) = (shared.clone(), me.clone());
-        let card = decouverte::answer(move || Card { id: p.id.clone(), name: p.name.clone(), w: screen.w, h: screen.h, open: s.open.load(Ordering::Relaxed) }, shared.port).context(used)?;
+        let card = decouverte::answer(move || Card { id: p.id.clone(), name: p.name.clone(), w: screen.w, h: screen.h, open: s.open.load(Ordering::Relaxed), turn: s.turn.load(Ordering::Relaxed) }, shared.port).context(used)?;
         let (stop, session) = (Arc::new(AtomicBool::new(false)), Arc::new(Mutex::new(Stop::default())));
         let (end, current) = (stop.clone(), session.clone());
         let door = Arc::new(Mutex::new(Door::Free));
@@ -150,7 +157,7 @@ impl Host {
                         *current.lock() = stop.clone();
                         drop(d);
                         std::thread::spawn(move || {
-                            let r = serve(&shared, &me, tcp, &door, stop);
+                            let r = guarded(|| serve(&shared, &me, tcp, &door, stop));
                             *door.lock() = Door::Free;
                             // Un inconnu refusé, ou un simple test du port, ne regarde pas l'utilisateur.
                             let seen = shared.phase() != Phase::Idle;
@@ -270,7 +277,7 @@ impl Call {
         *shared.note.lock() = None;
         shared.set(Phase::Calling(name));
         let run = std::thread::spawn(move || {
-            let r = call(&shared, ip, id, typed, seen, &s);
+            let r = guarded(|| call(&shared, ip, id, typed, seen, &s, quiet));
             let how = match &r {
                 _ if s.asked() => Outcome::Stopped,
                 Ok(End::There) => Outcome::Left,
@@ -312,8 +319,8 @@ impl Drop for Call {
     }
 }
 
-/// Établit la liaison, code compris s'il le faut.
-fn reach(shared: &Shared, ip: IpAddr, id: &Option<String>, typed: &Receiver<Option<String>>, stop: &Stop) -> Result<(Link, Peer)> {
+/// Établit la liaison, code compris s'il le faut. `quiet` : personne n'attend devant l'écran pour le taper.
+fn reach(shared: &Shared, ip: IpAddr, id: &Option<String>, typed: &Receiver<Option<String>>, stop: &Stop, quiet: bool) -> Result<(Link, Peer)> {
     let me = shared.config.lock().me();
     // Adresse tapée à la main : c'est peut-être un PC déjà connu.
     let id = id.clone().or_else(|| shared.config.lock().at(ip));
@@ -336,7 +343,7 @@ fn reach(shared: &Shared, ip: IpAddr, id: &Option<String>, typed: &Receiver<Opti
                 return Ok((link, peer));
             }
             // L'autre PC nous a oubliés, ou a été réinstallé : on reprend avec un code.
-            Err(e) if secret.is_some() && !stop.asked() && matches!(e.downcast_ref(), Some(Refusal::Unknown | Refusal::WrongCode)) => {
+            Err(e) if secret.is_some() && !quiet && !stop.asked() && matches!(e.downcast_ref(), Some(Refusal::Unknown | Refusal::WrongCode)) => {
                 if let Some(i) = &id {
                     shared.config.lock().forget(i);
                 }
@@ -347,11 +354,11 @@ fn reach(shared: &Shared, ip: IpAddr, id: &Option<String>, typed: &Receiver<Opti
     }
 }
 
-fn call(shared: &Arc<Shared>, mut ip: IpAddr, id: Option<String>, typed: Receiver<Option<String>>, seen: Where, stop: &Stop) -> Result<End> {
+fn call(shared: &Arc<Shared>, mut ip: IpAddr, id: Option<String>, typed: Receiver<Option<String>>, seen: Where, stop: &Stop, quiet: bool) -> Result<End> {
     // Rendu en dernier, une fois la capture fermée et la séance vraiment finie.
     let mut kept = Kept::default();
     let _all = shared.machine.enter()?;
-    let (mut link, peer) = match reach(shared, ip, &id, &typed, stop) {
+    let (mut link, peer) = match reach(shared, ip, &id, &typed, stop, quiet) {
         // Abandon volontaire : rien à expliquer.
         Err(_) if stop.asked() => return Ok(End::Here),
         r => r?,
@@ -375,6 +382,7 @@ fn call(shared: &Arc<Shared>, mut ip: IpAddr, id: Option<String>, typed: Receive
         shared.set(Phase::Back(peer.name.clone()));
         *shared.stats.lock() = Stats::default();
         let until = Instant::now() + PATIENCE;
+        let mut told = false;
         link = loop {
             std::thread::sleep(Duration::from_millis(300));
             if stop.asked() {
@@ -384,9 +392,10 @@ fn call(shared: &Arc<Shared>, mut ip: IpAddr, id: Option<String>, typed: Receive
                 return Err(cut);
             }
             ip = seen().unwrap_or(ip);
-            match reach(shared, ip, &id, &typed, stop) {
+            match reach(shared, ip, &id, &typed, stop, true) {
                 Ok((l, _)) => break l,
-                Err(e) => crate::journal!("pas encore revenue : {e:#}"),
+                Err(e) if !std::mem::replace(&mut told, true) => crate::journal!("pas encore revenue : {e:#}"),
+                Err(_) => {}
             }
         };
         crate::journal!("liaison reprise avec {}", peer.name);

@@ -541,6 +541,7 @@ impl<'a> App<'a> {
     }
 
     fn screen_role(&mut self, ui: &mut Ui) {
+        let mut stop = false;
         match self.shared.phase() {
             Phase::Showing(name, code) => card(ui, |ui| {
                 ui.vertical_centered(|ui| {
@@ -552,6 +553,8 @@ impl<'a> App<'a> {
             Phase::Live(name) => card(ui, |ui| {
                 ui.label(bold(format!("Connecté à {name}"), 16.0));
                 ui.label(soft("L'image s'affiche en plein écran. Échap pour arrêter."));
+                ui.add_space(4.0);
+                stop = ui.button("Arrêter").clicked();
             }),
             Phase::Back(name) => card(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -559,6 +562,8 @@ impl<'a> App<'a> {
                     ui.label(bold(format!("En attente de {name}…"), 16.0));
                 });
                 ui.label(soft("La liaison a été coupée, elle reprendra toute seule."));
+                ui.add_space(4.0);
+                stop = ui.button("Arrêter").clicked();
             }),
             _ if self.engine.is_waiting() && !self.shared.open.load(Ordering::Relaxed) && !self.shared.config.lock().manual => {
                 let mut again = false;
@@ -589,6 +594,9 @@ impl<'a> App<'a> {
                 }
             }),
             _ => {}
+        }
+        if stop {
+            self.engine.disconnect();
         }
     }
 }

@@ -49,4 +49,7 @@ Port 47800, en UDP (découverte) et en TCP (image). Seul le portable doit autori
 - `cargo test` : liaison, code, découverte, adaptation au réseau. Fonctionne aussi sous Linux.
 - `.github/workflows/essai.yml` : sur un vrai Windows, installe le pilote, fait discuter deux Écho, coupe le réseau, contrôle les couleurs de l'image reçue, puis installe, met à jour et retire Écho. Un envoi nommé « Publier… » met la version en ligne. La compression NVIDIA ne peut pas y être essayée : ces machines n'ont pas de carte graphique.
 
-`src/win/nvenc/sys.rs` est généré depuis `nvEncodeAPI.h` (Video Codec SDK 12.1, licence MIT, pilote NVIDIA 531 ou plus récent).
+## Crédits
+
+- L'écran virtuel vient de [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) (licence MIT, signé par la SignPath Foundation). Il est fourni tel quel dans `Echo.exe` ; sa licence accompagne chaque version, dans `LICENCES.txt`.
+- `src/win/nvenc/sys.rs` est généré depuis `nvEncodeAPI.h` de NVIDIA (Video Codec SDK 12.1, licence MIT, pilote 531 ou plus récent).

@@ -55,8 +55,20 @@ fn main() {
         o
     };
     journal!("Écho {} ouvert sur {}", env!("CARGO_PKG_VERSION"), config::pc_name());
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut settings = config::Config::load();
+    // Une version prise pendant la dernière séance passe devant, avant que tout commence.
+    #[cfg(windows)]
+    match maj::place(&mut settings) {
+        Ok(true) => {
+            drop(only);
+            return again(!args.iter().any(|a| a == win::depot::QUIET));
+        }
+        Ok(false) => {}
+        Err(e) => journal!("mise à jour : {e:#}"),
+    }
     systeme::tidy();
-    let shared = app::Shared::new(config::Config::load(), systeme::machine(), decouverte::PORT);
+    let shared = app::Shared::new(settings, systeme::machine(), decouverte::PORT);
     let engine = moteur::Engine::start(shared.clone(), systeme::ready());
     let (_tell, orders) = channel::<Order>();
 
@@ -94,18 +106,22 @@ fn main() {
     {
         drop((zone, only));
         // En quittant aussi, une version prête prend sa place : elle servira la prochaine fois.
-        if maj::ready().is_some() {
-            match maj::install(&engine) {
-                Ok(()) if last == Order::Update => {
-                    let args: &[&str] = if seen { &[win::depot::AFTER] } else { &[win::depot::AFTER, win::depot::QUIET] };
-                    if let Err(e) = win::depot::launch(args) {
-                        journal!("{e:#}");
-                    }
-                }
-                Ok(()) => {}
-                Err(e) => journal!("mise à jour : {e:#}"),
-            }
+        if let Err(e) = maj::place(&mut shared.config.lock()) {
+            journal!("mise à jour : {e:#}");
         }
+        // Même ratée, une mise à jour ne laisse pas ce PC sans Écho.
+        if last == Order::Update {
+            again(seen);
+        }
+    }
+}
+
+/// Relance l'Écho installé, qui attendra que celui-ci ait fini de partir.
+#[cfg(windows)]
+fn again(seen: bool) {
+    let args: &[&str] = if seen { &[win::depot::AFTER] } else { &[win::depot::AFTER, win::depot::QUIET] };
+    if let Err(e) = win::depot::launch(args) {
+        journal!("{e:#}");
     }
 }
 
