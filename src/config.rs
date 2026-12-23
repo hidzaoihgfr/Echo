@@ -84,10 +84,6 @@ impl Config {
         protect::open(&hex::decode(&k.secret).ok()?)?.try_into().ok()
     }
 
-    pub fn is_known(&self, id: &str) -> bool {
-        self.known.iter().any(|k| k.id == id)
-    }
-
     pub fn remember(&mut self, peer: &Peer, secret: &Secret) {
         self.known.retain(|k| k.id != peer.id);
         if let Some(s) = protect::seal(secret) {
@@ -158,7 +154,7 @@ mod tests {
         let mut d = Config::from(path);
         assert_eq!((d.id.clone(), d.role, d.secret("b"), d.secret("c")), (c.id, Some(Role::Main), Some([7; 32]), None));
         d.forget("b");
-        assert!(!d.is_known("b"));
+        assert!(d.secret("b").is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

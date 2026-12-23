@@ -18,20 +18,24 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Pilote d'écran virtuel
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: pilote\obtenir.ps1
+      - name: Outils vidéo de Windows
+        shell: pwsh
+        # Cette édition de Windows est livrée sans eux, contrairement à un PC ordinaire.
+        run: Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded
       - name: Essais du code
-        run: cargo test --locked --features essai
+        run: cargo test --locked --release --features essai
       - name: Compiler
         run: cargo build --locked --release --features essai
       - name: Préparer Windows
         shell: pwsh
         run: |
-          # Cette édition de Windows est livrée sans les outils vidéo présents sur un PC ordinaire.
-          Install-WindowsFeature Server-Media-Foundation | Format-List Success, RestartNeeded
           # Personne n'est là pour répondre à la question de Windows sur l'éditeur du pilote.
           $c = (Get-AuthenticodeSignature pilote\MttVDD.cat).SignerCertificate
           $s = New-Object System.Security.Cryptography.X509Certificates.X509Store("TrustedPublisher", "LocalMachine"); $s.Open("ReadWrite"); $s.Add($c); $s.Close()

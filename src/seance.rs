@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 const FLYING: u32 = 3;
 /// Sans nouvelles de l'autre PC depuis ce délai, la séance est perdue.
 const SILENCE: Duration = Duration::from_secs(6);
-const PING_EVERY: Duration = Duration::from_millis(500);
+/// Assez souvent pour que le Wi-Fi ne s'assoupisse pas entre deux images.
+const PING_EVERY: Duration = Duration::from_millis(100);
 
 /// Débit, en bits par seconde.
 pub const START_RATE: u32 = 20_000_000;

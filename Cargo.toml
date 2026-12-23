@@ -35,6 +35,7 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
   "Win32_Media_MediaFoundation",
+  "Win32_NetworkManagement_WiFi",
   "Win32_Security",
   "Win32_Security_Cryptography",
   "Win32_System_Com",
@@ -52,13 +53,15 @@ windows = { version = "0.62", features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
+[build-dependencies]
+winresource = "0.1"
+
 [features]
 # Commandes d'essai automatique (deux Écho sur la même machine). Jamais dans une version donnée à quelqu'un.
 essai = []
 
 [profile.release]
-codegen-units = 1
-lto = true
+lto = "thin"
 
 # Le chiffrement non optimisé fausserait les essais de vitesse.
 [profile.dev.package."*"]

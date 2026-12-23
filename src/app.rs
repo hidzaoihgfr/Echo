@@ -124,6 +124,7 @@ fn serve(shared: &Shared, me: &Peer, tcp: TcpStream, busy: bool, screen: Screen,
 #[cfg(windows)]
 fn show_session(shared: &Shared, link: canal::Link, peer: &Peer, screen: Screen, full: bool, stop: Stop) -> Result<()> {
     crate::win::init_thread()?;
+    let _smooth = crate::win::wifi::Smooth::start();
     let mut view = crate::win::view::Window::open(&format!("Écho : écran de {}", peer.name), full)?;
     let r = crate::seance::receive(link, screen, &mut view, shared.stats.clone(), stop);
     #[cfg(feature = "essai")]
@@ -222,6 +223,7 @@ fn call(shared: &Arc<Shared>, ip: IpAddr, id: Option<String>, typed: Receiver<Op
 #[cfg(windows)]
 fn send_session(shared: &Arc<Shared>, link: canal::Link, stop: Stop) -> Result<()> {
     crate::win::init_thread()?;
+    let _smooth = crate::win::wifi::Smooth::start();
     let place = shared.config.lock().place;
     let keep = shared.clone();
     let open = move |want: Screen| {

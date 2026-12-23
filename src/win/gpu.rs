@@ -12,7 +12,6 @@ pub struct Gpu {
     pub device: ID3D11Device,
     pub ctx: ID3D11DeviceContext,
     pub name: String,
-    pub nvidia: bool,
 }
 
 impl Gpu {
@@ -40,7 +39,7 @@ impl Gpu {
                 let _ = m.SetMultithreadProtected(true);
             }
             let desc = device.cast::<IDXGIDevice>()?.GetAdapter()?.GetDesc()?;
-            Ok(Gpu { device, ctx, name: super::text(&desc.Description), nvidia: desc.VendorId == 0x10de })
+            Ok(Gpu { device, ctx, name: super::text(&desc.Description) })
         }
     }
 

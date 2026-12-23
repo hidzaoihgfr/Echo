@@ -176,8 +176,6 @@ pub struct Window {
     /// Taille utile de l'image : la décompression ajoute parfois quelques lignes vides.
     picture: (u32, u32),
     started: Instant,
-    /// Dernière image redessinée après une demande de Windows.
-    pub last: Option<Vec<u8>>,
 }
 
 /// Taille de l'écran principal de ce PC, en pixels réels.
@@ -224,7 +222,7 @@ impl Window {
             SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED);
             let bell = Arc::new(Event(CreateEventW(None, false, false, None)?.0 as isize));
             crate::journal!("fenêtre ouverte, {} × {}, {} (vidéo par la carte : {video})", area.right - area.left, area.bottom - area.top, gpu.name);
-            Ok(Window { hwnd, signals, bell, gpu, video, painter, swap, panel, decoder: None, shown: None, picture: (0, 0), started: Instant::now(), last: None })
+            Ok(Window { hwnd, signals, bell, gpu, video, painter, swap, panel, decoder: None, shown: None, picture: (0, 0), started: Instant::now() })
         }
     }
 
@@ -377,7 +375,7 @@ impl View for Window {
         self.panel.write(&format!(
             "{:.0} images/s   ·   retard {} (pire {})   ·   {:.1} Mb/s\n{} × {}   ·   réseau {}   ·   {} → {}\nÉchap : arrêter   ·   I : garder ces mesures",
             s.fps, ms(s.delay), ms(s.worst), s.mbps, s.w, s.h, ms(s.trip), s.encoder, s.decoder
-        ));
+        ).replace('.', ","));
     }
 }
 

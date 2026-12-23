@@ -311,10 +311,6 @@ impl Writer {
         let _ = self.s.shutdown(std::net::Shutdown::Write);
         let _ = self.s.set_read_timeout(Some(Duration::from_secs(1)));
     }
-
-    pub fn socket(&self) -> &TcpStream {
-        &self.s
-    }
 }
 
 pub struct Reader {

@@ -27,6 +27,9 @@ fn main() {
         std::process::exit(essai::run(_task, args.get(1).and_then(|s| s.parse().ok()).unwrap_or(20)));
     }
     #[cfg(windows)]
-    win::init_process();
+    {
+        win::init_process();
+        win::watch_shutdown();
+    }
     ui::run();
 }

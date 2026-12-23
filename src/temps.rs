@@ -48,7 +48,7 @@ impl Offset {
     pub fn add(&mut self, sent: i64, remote: i64, received: i64) {
         let trip = (received - sent).max(0);
         self.samples.push_back((trip, remote - (sent + trip / 2), received));
-        while self.samples.front().map(|s| received - s.2 > KEEP_US).unwrap_or(false) || self.samples.len() > 120 {
+        while self.samples.front().map(|s| received - s.2 > KEEP_US).unwrap_or(false) || self.samples.len() > 600 {
             self.samples.pop_front();
         }
     }
