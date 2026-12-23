@@ -5,6 +5,7 @@ use crate::config::{pc_name, Role};
 use crate::decouverte::my_addresses;
 use crate::moteur::Engine;
 use crate::systeme as system;
+use crate::verre;
 use eframe::egui::{self, pos2, vec2, Align, Align2, Color32, CornerRadius, FontFamily, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use crate::Order;
 use parking_lot::Mutex;
@@ -15,14 +16,14 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 use std::time::Duration;
 
-const BACK: Color32 = Color32::from_rgb(13, 14, 19);
-const CARD: Color32 = Color32::from_rgb(23, 25, 34);
-const HOVER: Color32 = Color32::from_rgb(31, 34, 46);
-const LINE: Color32 = Color32::from_rgb(44, 48, 63);
-const TEXT: Color32 = Color32::from_rgb(238, 240, 246);
-const SOFT: Color32 = Color32::from_rgb(154, 160, 176);
-const ACCENT: Color32 = Color32::from_rgb(165, 176, 255);
-const WARN: Color32 = Color32::from_rgb(255, 196, 120);
+const BACK: Color32 = Color32::from_rgb(8, 9, 11);
+/// Texte sur le verre blanc.
+const INK: Color32 = Color32::from_rgb(10, 11, 14);
+const LINE: Color32 = Color32::from_rgb(44, 45, 50);
+const TEXT: Color32 = Color32::from_rgb(244, 245, 247);
+const SOFT: Color32 = Color32::from_rgb(160, 162, 168);
+const GOOD: Color32 = Color32::from_rgb(126, 226, 184);
+const WARN: Color32 = Color32::from_rgb(255, 210, 122);
 
 /// Le pilote d'écran virtuel, sur l'ordinateur principal.
 enum Driver {
@@ -44,6 +45,8 @@ struct App<'a> {
     orders: &'a Receiver<Order>,
     /// Ce qui a fermé la fenêtre, si ce n'est pas l'utilisateur.
     left: &'a Cell<Option<Order>>,
+    #[cfg(windows)]
+    dressed: bool,
 }
 
 /// Fenêtre ouverte, à réveiller quand une demande arrive d'ailleurs.
@@ -92,8 +95,9 @@ fn switch(ui: &mut Ui, on: &mut bool, title: &str, text: &str) -> bool {
             changed = true;
         }
         let how = ui.ctx().animate_bool(resp.id, *on);
-        ui.painter().rect_filled(r, CornerRadius::same(11), LINE.lerp_to_gamma(ACCENT, how));
-        ui.painter().circle_filled(pos2(egui::lerp(r.left() + 11.0..=r.right() - 11.0, how), r.center().y), 7.5, if *on { BACK } else { SOFT });
+        ui.painter().rect_filled(r, CornerRadius::same(11), verre::white(0.10 + 0.84 * how));
+        ui.painter().add(verre::rim(r, 11.0, 1.0));
+        ui.painter().circle_filled(pos2(egui::lerp(r.left() + 11.0..=r.right() - 11.0, how), r.center().y), 7.5, SOFT.lerp_to_gamma(INK, how));
         resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.add_space(4.0);
         ui.vertical(|ui| {
@@ -105,33 +109,8 @@ fn switch(ui: &mut Ui, on: &mut bool, title: &str, text: &str) -> bool {
     changed
 }
 
-/// Icône de la fenêtre : deux écrans, l'un derrière l'autre.
 fn icon() -> egui::IconData {
-    let n = 64usize;
-    let mut rgba = vec![0u8; n * n * 4];
-    let mut fill = |x0: f32, y0: f32, x1: f32, y1: f32, r: f32, c: [u8; 4]| {
-        for y in 0..n {
-            for x in 0..n {
-                let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                let (dx, dy) = ((x0 + r - px).max(px - (x1 - r)).max(0.0), (y0 + r - py).max(py - (y1 - r)).max(0.0));
-                let a = (r + 0.5 - (dx * dx + dy * dy).sqrt()).clamp(0.0, 1.0) * c[3] as f32 / 255.0;
-                let i = (y * n + x) * 4;
-                let old = rgba[i + 3] as f32 / 255.0;
-                let sum = a + old * (1.0 - a);
-                if sum > 0.0 {
-                    for k in 0..3 {
-                        rgba[i + k] = ((c[k] as f32 * a + rgba[i + k] as f32 * old * (1.0 - a)) / sum) as u8;
-                    }
-                }
-                rgba[i + 3] = (sum * 255.0) as u8;
-            }
-        }
-    };
-    fill(18.0, 8.0, 62.0, 40.0, 7.0, [90, 99, 168, 255]);
-    fill(2.0, 20.0, 48.0, 54.0, 7.0, [13, 14, 19, 255]);
-    fill(4.0, 22.0, 46.0, 52.0, 6.0, [165, 176, 255, 255]);
-    fill(8.0, 26.0, 42.0, 48.0, 3.0, [23, 25, 34, 255]);
-    egui::IconData { rgba, width: n as u32, height: n as u32 }
+    eframe::icon_data::from_png_bytes(include_bytes!("../icone/echo.png")).unwrap_or_default()
 }
 
 fn style(ctx: &egui::Context) {
@@ -151,14 +130,14 @@ fn style(ctx: &egui::Context) {
         let v = &mut s.visuals;
         (v.panel_fill, v.window_fill) = (BACK, BACK);
         v.override_text_color = Some(TEXT);
-        v.extreme_bg_color = Color32::from_rgb(18, 20, 27);
-        v.selection.bg_fill = Color32::from_rgb(70, 78, 140);
+        v.extreme_bg_color = Color32::from_rgb(16, 17, 20);
+        v.selection.bg_fill = verre::white(0.25);
+        v.selection.stroke = Stroke::new(1.0, TEXT);
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive, &mut v.widgets.open] {
             w.corner_radius = CornerRadius::same(10);
         }
-        v.widgets.inactive.weak_bg_fill = HOVER;
         v.widgets.inactive.bg_stroke = Stroke::new(1.0, LINE);
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, SOFT);
         s.spacing.item_spacing = vec2(10.0, 10.0);
         s.spacing.button_padding = vec2(16.0, 9.0);
         for (k, size) in [(egui::TextStyle::Body, 14.5), (egui::TextStyle::Button, 14.5), (egui::TextStyle::Small, 12.0), (egui::TextStyle::Heading, 26.0)] {
@@ -175,21 +154,33 @@ fn soft(t: impl Into<String>) -> RichText {
 }
 
 fn card<R>(ui: &mut Ui, f: impl FnOnce(&mut Ui) -> R) -> R {
-    egui::Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(16))
-        .inner_margin(Margin::same(18))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            f(ui)
-        })
-        .inner
+    // Le verre passe dessous, mais sa taille n'est connue qu'après son contenu.
+    let under = ui.painter().add(egui::Shape::Noop);
+    let c = egui::Frame::new().inner_margin(Margin::same(18)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        f(ui)
+    });
+    ui.painter().set(under, egui::Shape::Vec(verre::panel(c.response.rect, 18.0, 0.0)));
+    c.inner
 }
 
+/// Bouton de verre : blanc pour l'action principale, sombre pour les autres.
+fn pill(ui: &mut Ui, text: &str, bright: bool, on: bool) -> bool {
+    let color = if bright { INK } else { TEXT };
+    let g = ui.painter().layout_no_wrap(text.into(), FontId::new(14.5, FontFamily::Name("gras".into())), color);
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 36.0, 36.0), if on { Sense::click() } else { Sense::hover() });
+    let how = ui.ctx().animate_bool(resp.id, on && (resp.hovered() || resp.has_focus()));
+    let r = if resp.is_pointer_button_down_on() { r.shrink(1.0) } else { r };
+    let dim = if on { 1.0 } else { 0.4 };
+    ui.painter().extend(if bright { verre::bright(r, how, dim) } else { verre::dark(r, how, dim) });
+    ui.painter().galley(r.center() - g.size() / 2.0, g, color);
+    on && resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
 fn primary(ui: &mut Ui, text: &str, on: bool) -> bool {
-    let b = egui::Button::new(bold(text, 14.5).color(BACK)).fill(ACCENT).stroke(Stroke::NONE).corner_radius(CornerRadius::same(10));
-    ui.add_enabled(on, b).clicked()
+    pill(ui, text, true, on)
+}
+fn plain(ui: &mut Ui, text: &str) -> bool {
+    pill(ui, text, false, true)
 }
 
 fn link(ui: &mut Ui, text: &str) -> bool {
@@ -213,9 +204,9 @@ fn device(ui: &Ui, at: Pos2, laptop: bool, color: Color32) {
 /// Grande carte cliquable : dessin, titre, explication.
 fn choice(ui: &mut Ui, laptop: bool, title: &str, text: &str) -> bool {
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 104.0), Sense::click());
-    let on = resp.hovered();
-    ui.painter().rect(r, CornerRadius::same(16), if on { HOVER } else { CARD }, Stroke::new(1.0, if on { ACCENT } else { LINE }), StrokeKind::Inside);
-    device(ui, pos2(r.left() + 52.0, r.center().y), laptop, if on { ACCENT } else { TEXT });
+    let how = ui.ctx().animate_bool(resp.id, resp.hovered() || resp.has_focus());
+    ui.painter().extend(verre::panel(r, 18.0, how));
+    device(ui, pos2(r.left() + 52.0, r.center().y), laptop, TEXT);
     let left = r.left() + 100.0;
     let width = r.right() - left - 16.0;
     ui.painter().text(pos2(left, r.top() + 24.0), Align2::LEFT_TOP, title, FontId::new(17.0, FontFamily::Name("gras".into())), TEXT);
@@ -238,7 +229,7 @@ fn figure(ui: &mut Ui, value: String, unit: &str, label: &str) {
 impl<'a> App<'a> {
     fn new(engine: Arc<Engine>, orders: &'a Receiver<Order>, left: &'a Cell<Option<Order>>) -> App<'a> {
         let shared = engine.shared.clone();
-        let mut a = App { engine, shared, driver: Driver::Missing, typed: String::new(), address: String::new(), by_hand: false, starts: system::starts(), orders, left };
+        let mut a = App { engine, shared, driver: Driver::Missing, typed: String::new(), address: String::new(), by_hand: false, starts: system::starts(), orders, left, #[cfg(windows)] dressed: false };
         a.check_driver();
         #[cfg(not(windows))]
         a.demo();
@@ -321,7 +312,7 @@ impl<'a> App<'a> {
             card(ui, |ui| {
                 ui.horizontal(|ui| {
                     let (r, _) = ui.allocate_exact_size(vec2(52.0, 40.0), Sense::hover());
-                    device(ui, r.center(), true, ACCENT);
+                    device(ui, r.center(), true, TEXT);
                     ui.vertical(|ui| {
                         ui.label(bold(&f.card.name, 16.0));
                         ui.label(soft(format!("{} × {}  ·  {}", f.card.w, f.card.h, f.ip)));
@@ -337,7 +328,7 @@ impl<'a> App<'a> {
         if found.is_empty() {
             card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
+                    ui.add(egui::Spinner::new().size(18.0).color(TEXT));
                     ui.label(bold("Recherche du deuxième écran…", 16.0));
                 });
                 ui.label(soft("Sur le portable, ouvrez Écho et choisissez « Deuxième écran ». S'il vous demande une autorisation pour le réseau, acceptez."));
@@ -387,7 +378,7 @@ impl<'a> App<'a> {
                 if primary(ui, "Valider", code.is_some()) || (enter && code.is_some()) {
                     done = Some(code);
                 }
-                if ui.button("Annuler").clicked() {
+                if plain(ui, "Annuler") {
                     done = Some(None);
                 }
             });
@@ -405,7 +396,7 @@ impl<'a> App<'a> {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(12.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 5.0, Color32::from_rgb(110, 220, 160));
+                ui.painter().circle_filled(r.center(), 5.0, GOOD);
                 ui.label(bold(format!("Connecté à {name}"), 16.0));
             });
             ui.add_space(6.0);
@@ -420,7 +411,7 @@ impl<'a> App<'a> {
                 ui.label(RichText::new("La carte NVIDIA n'est pas utilisée : l'image est compressée par le processeur, ce qui peut ralentir vos jeux.").color(WARN).size(13.0));
             }
             ui.add_space(6.0);
-            stop = ui.button("Arrêter").clicked();
+            stop = plain(ui, "Arrêter");
         });
         if stop {
             self.engine.disconnect();
@@ -436,7 +427,7 @@ impl<'a> App<'a> {
             }
             card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
+                    ui.add(egui::Spinner::new().size(18.0).color(TEXT));
                     ui.label(soft(what));
                 });
             });
@@ -451,10 +442,10 @@ impl<'a> App<'a> {
                 let mut stop = false;
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
+                        ui.add(egui::Spinner::new().size(18.0).color(TEXT));
                         ui.label(format!("Liaison avec {name}…"));
                     });
-                    stop = ui.button("Annuler").clicked();
+                    stop = plain(ui, "Annuler");
                 });
                 if stop {
                     self.engine.disconnect();
@@ -464,11 +455,11 @@ impl<'a> App<'a> {
                 let mut stop = false;
                 card(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
+                        ui.add(egui::Spinner::new().size(18.0).color(TEXT));
                         ui.label(bold(format!("Reconnexion à {name}…"), 16.0));
                     });
                     ui.label(soft("La liaison a été coupée. Vos fenêtres restent en place un moment."));
-                    stop = ui.button("Arrêter").clicked();
+                    stop = plain(ui, "Arrêter");
                 });
                 if stop {
                     self.engine.disconnect();
@@ -546,7 +537,7 @@ impl<'a> App<'a> {
             Phase::Showing(name, code) => card(ui, |ui| {
                 ui.vertical_centered(|ui| {
                     ui.label(soft(format!("Tapez ce code sur {name}")));
-                    ui.label(bold(format!("{} {}", &code[..3], &code[3..]), 52.0).color(ACCENT));
+                    ui.label(bold(format!("{} {}", &code[..3], &code[3..]), 52.0).color(TEXT));
                     ui.label(soft("Il ne sert qu'une fois."));
                 });
             }),
@@ -554,16 +545,16 @@ impl<'a> App<'a> {
                 ui.label(bold(format!("Connecté à {name}"), 16.0));
                 ui.label(soft("L'image s'affiche en plein écran. Échap pour arrêter."));
                 ui.add_space(4.0);
-                stop = ui.button("Arrêter").clicked();
+                stop = plain(ui, "Arrêter");
             }),
             Phase::Back(name) => card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
+                    ui.add(egui::Spinner::new().size(18.0).color(TEXT));
                     ui.label(bold(format!("En attente de {name}…"), 16.0));
                 });
                 ui.label(soft("La liaison a été coupée, elle reprendra toute seule."));
                 ui.add_space(4.0);
-                stop = ui.button("Arrêter").clicked();
+                stop = plain(ui, "Arrêter");
             }),
             _ if self.engine.is_waiting() && !self.shared.open.load(Ordering::Relaxed) && !self.shared.config.lock().manual => {
                 let mut again = false;
@@ -579,7 +570,7 @@ impl<'a> App<'a> {
             }
             _ if self.engine.is_waiting() => card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().size(18.0).color(ACCENT));
+                    ui.add(egui::Spinner::new().size(18.0).color(TEXT));
                     ui.label(bold("En attente de l'ordinateur principal", 16.0));
                 });
                 let c = self.shared.config.lock();
@@ -620,9 +611,19 @@ impl eframe::App for App<'_> {
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        // La barre de titre de Windows 11 se fond dans le verre.
+        #[cfg(windows)]
+        if let Some(w) = frame.winit_window().filter(|_| !std::mem::replace(&mut self.dressed, true)) {
+            use winit::platform::windows::{Color, WindowExtWindows};
+            let [r, g, b] = verre::TOP;
+            w.set_title_background_color(Some(Color::from_rgb(r, g, b)));
+            w.set_border_color(Some(Color::from_rgb(38, 39, 43)));
+        }
+        ui.painter().add(verre::backdrop(ui.ctx().content_rect()));
         let role = self.shared.config.lock().role;
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BACK).inner_margin(Margin::symmetric(26, 24))).show(ui, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(Margin::symmetric(26, 24))).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(bold("Écho", 26.0));
                 if let Some(r) = role {

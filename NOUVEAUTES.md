@@ -2,6 +2,10 @@
 
 Une version : `## numéro | date`, puis une ligne par nouveauté. Écho les montre après chaque mise à jour.
 
+## 0.3.0 | 2026-12-24
+- Nouveau style : du verre sombre, en noir et blanc, comme Pulse.
+- Une icône assortie, près de l'horloge et sur le Bureau.
+
 ## 0.2.0 | 2026-12-23
 - Connexion automatique : dès que le portable est là, il redevient un écran, sans rien cliquer.
 - Si le Wi-Fi lâche un instant, vos fenêtres restent en place et l'image reprend toute seule.

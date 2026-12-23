@@ -1,6 +1,6 @@
 [package]
 name = "echo"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Écho : un PC portable comme deuxième écran, sur le réseau de la maison"
 publish = false
@@ -25,6 +25,8 @@ spake2 = "0.4"
 eframe = { version = "0.38", default-features = false, features = ["default_fonts", "wgpu", "x11"] }
 
 [target.'cfg(windows)'.dependencies]
+# La même que celle d'eframe : pour accorder la barre de titre à la fenêtre.
+winit = { version = "0.30", default-features = false }
 windows = { version = "0.62", features = [
   "Win32_Devices_DeviceAndDriverInstallation",
   "Win32_Foundation",

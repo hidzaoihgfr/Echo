@@ -15,6 +15,7 @@ mod seance;
 mod systeme;
 mod temps;
 mod ui;
+mod verre;
 #[cfg(windows)]
 mod win;
 
