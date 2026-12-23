@@ -6,7 +6,7 @@ on:
     branches: [main]
     paths-ignore: ["**.md"]
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: essai-${{ github.ref }}
   cancel-in-progress: true
@@ -72,7 +72,12 @@ jobs:
           New-Item -ItemType Directory -Force sortie | Out-Null
           Copy-Item target\release\echo.exe sortie\Echo.exe
           "taille : $([Math]::Round((Get-Item sortie\Echo.exe).Length / 1MB, 1)) Mo"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: Echo
-          path: sortie/Echo.exe
+      # Page « Releases » de ce dépôt privé : les deux PC peuvent y prendre le fichier.
+      - name: Mettre à disposition
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete prototype --cleanup-tag --yes 2>&1 | Out-Null
+          gh release create prototype sortie\Echo.exe --target $env:GITHUB_SHA --prerelease --title "Écho, prototype" --notes "Le même fichier pour les deux PC. Construit et essayé automatiquement."
+          exit $LASTEXITCODE

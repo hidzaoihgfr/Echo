@@ -16,7 +16,8 @@ class Mire : Form {
   [STAThread] static void Main(string[] a) {
     var fin = DateTime.Now.AddSeconds(double.Parse(a[0]));
     Screen s = null;
-    while (DateTime.Now < fin && (s = Screen.AllScreens.FirstOrDefault(x => !x.Primary)) == null) System.Threading.Thread.Sleep(100);
+    // Windows n'annonce un nouvel écran qu'aux programmes qui lisent leurs messages.
+    while (DateTime.Now < fin && (s = Screen.AllScreens.FirstOrDefault(x => !x.Primary)) == null) { Application.DoEvents(); System.Threading.Thread.Sleep(100); }
     if (s == null) { Console.WriteLine("ÉCHEC | aucun deuxième écran"); return; }
     Console.WriteLine("mire sur " + s.DeviceName + " " + s.Bounds);
     var f = new Mire(s.Bounds);
