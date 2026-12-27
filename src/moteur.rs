@@ -452,6 +452,25 @@ mod tests {
         }
     }
 
+    /// « Coupe le deuxième écran », puis « connecte-le », dits à Jarvis sur l'ordinateur principal.
+    #[test]
+    fn obeys_pulse() {
+        use crate::ordres::{obey, DONE, UNABLE, UNKNOWN};
+        let port = 47936;
+        let (main, screen) = (pc(Role::Main, port), pc(Role::Screen, port));
+        until("l'écran est trouvé", || !main.engine.found().is_empty());
+        assert_eq!(obey(&main.engine, "connecter"), UNABLE, "un portable jamais relié n'est pas appelé");
+        pair(&main, &screen);
+        assert_eq!(obey(&main.engine, "connecter"), DONE, "déjà fait");
+        assert_eq!(obey(&main.engine, "arreter"), DONE);
+        until("arrêt", || main.phase() == Phase::Idle && screen.phase() == Phase::Idle);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(main.phase(), Phase::Idle, "il ne revient pas tout seul");
+        assert_eq!(obey(&main.engine, "connecter"), DONE);
+        until("de retour", || main.live() && screen.live());
+        assert_eq!((obey(&main.engine, "danse"), obey(&main.engine, "la")), (UNKNOWN, DONE));
+    }
+
     /// Relais entre les deux PC, que l'essai peut couper comme un Wi-Fi qui lâche.
     struct Cable {
         cut: Arc<AtomicBool>,
