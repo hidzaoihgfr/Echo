@@ -3,7 +3,7 @@
 use crate::app::Phase;
 use crate::config::Role;
 use crate::moteur::Engine;
-use crate::Order;
+use crate::{ordres, Order};
 use super::{text, wide};
 use anyhow::Result;
 use std::sync::atomic::Ordering;
@@ -12,6 +12,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Power::RegisterSuspendResumeNotification;
 use windows::Win32::System::Threading::{CreateMutexW, ReleaseMutex};
@@ -127,6 +128,17 @@ unsafe extern "system" fn on_message(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         ICON if lp.0 as u32 == WM_RBUTTONUP => {
             menu(hwnd, c);
             LRESULT(0)
+        }
+        // Pulse demande quelque chose, à la voix de quelqu'un.
+        WM_COPYDATA if lp.0 != 0 => {
+            let d = &*(lp.0 as *const COPYDATASTRUCT);
+            if d.dwData != ordres::MARK || d.lpData.is_null() || d.cbData > 1024 {
+                return LRESULT(0);
+            }
+            let text = String::from_utf8_lossy(std::slice::from_raw_parts(d.lpData as *const u8, d.cbData as usize)).into_owned();
+            let r = ordres::obey(&c.engine, &text);
+            crate::ui::wake();
+            LRESULT(r)
         }
         SHOW => order(Order::Open),
         LEAVE => order(Order::Quit),

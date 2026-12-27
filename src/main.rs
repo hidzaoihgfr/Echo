@@ -11,6 +11,8 @@ mod essai;
 mod journal;
 mod maj;
 mod moteur;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod ordres;
 mod seance;
 mod systeme;
 mod temps;

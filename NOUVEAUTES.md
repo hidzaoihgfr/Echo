@@ -2,6 +2,9 @@
 
 Une version : `## numéro | date`, puis une ligne par nouveauté. Écho les montre après chaque mise à jour.
 
+## 0.4.0 | 2026-12-27
+- Jarvis, dans Pulse, peut connecter ou couper le deuxième écran : dites « connecte le deuxième écran ».
+
 ## 0.3.0 | 2026-12-24
 - Nouveau style : du verre sombre, en noir et blanc, comme Pulse.
 - Une icône assortie, près de l'horloge et sur le Bureau.
